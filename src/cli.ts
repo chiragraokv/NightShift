@@ -65,6 +65,9 @@ async function execute(dir: string) {
   const saved = await read<Saved>(join(dir, "run.json"));
   if (!saved) throw new Error("Run does not exist");
   const { config, deadline } = saved;
+  if (config.model.startsWith("ollama:")) {
+    process.env.OMEGA_MODEL_FIRST_BYTE_TIMEOUT_MS ??= "300000";
+  }
   await log(dir, "worker", { pid: process.pid, mode: config.mode });
   const shift = new Shift(dir, config.model, deadline);
   try {
@@ -110,7 +113,7 @@ async function main() {
   if (!config) throw new Error("Configuration not found");
   validate(config);
   config.repo = resolve(config.repo);
-  config.revision = await git(config.repo, ["rev-parse", "--verify", config.revision ?? "HEAD"]);
+  config.revision = await git(config.repo, ["rev-parse", "--verify", "--end-of-options", `${config.revision ?? "HEAD"}^{commit}`]);
   if (config.mode === "research" && config.paperSnapshot) config.paperSnapshot = resolve(config.paperSnapshot);
   const dir = resolve(opts.runs ?? "runs", randomUUID());
   await ensureDirectory(dir);
