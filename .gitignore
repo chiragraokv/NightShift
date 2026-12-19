@@ -1,0 +1,11 @@
+.nightshift/
+.env
+*.key
+*.pem
+secrets.*
+node_modules/
+dist/
+.omega/
+runs/
+.scannerwork/
+*.local.json

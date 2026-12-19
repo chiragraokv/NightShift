@@ -1,0 +1,14 @@
+{
+  "mode": "research",
+  "repo": ".",
+  "hours": 0.25,
+  "model": "ollama:qwen2.5:3b",
+  "question": "At a fixed seed and sample count, what absolute error does uniform Monte Carlo sampling give for pi?",
+  "data": "Generate ten million uniform coordinate pairs using Python random and seed 42.",
+  "metric": "absolute_error",
+  "paperSnapshot": "examples/sample_paper_snapshot.json",
+  "path": "existing",
+  "script": "examples/pi_monte_carlo.py",
+  "args": ["--count", "10000000", "--seed", "42"],
+  "cpuSeconds": 60
+}

@@ -1,0 +1,16 @@
+{
+  "mode": "research",
+  "repo": "/path/to/trusted/experiment-repo",
+  "hours": 7,
+  "model": "ollama:qwen2.5:3b",
+  "question": "Does the baseline agree with the reference on the same data split?",
+  "data": "Use the committed public dataset.",
+  "metric": "macro-F1",
+  "zotero": { "library": "users/123", "key": "ABCDEFGH" },
+  "path": "existing",
+  "script": "experiment.py",
+  "python": "python3",
+  "args": ["--seed", "42"],
+  "cpuSeconds": 21600,
+  "publish": false
+}

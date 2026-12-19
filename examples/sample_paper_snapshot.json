@@ -1,0 +1,8 @@
+[
+  {
+    "title": "Equation of State Calculations by Fast Computing Machines",
+    "link": "https://doi.org/10.1063/1.1699114",
+    "basis": "curated bibliographic note",
+    "text": "Foundational Metropolis Monte Carlo paper, included for historical context. The bundled experiment uses independent uniform draws and does not reproduce the method or results of this paper."
+  }
+]

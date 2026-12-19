@@ -1,0 +1,12 @@
+{
+  "mode": "dev",
+  "repo": ".",
+  "revision": "HEAD",
+  "hours": 7,
+  "model": "ollama:qwen2.5:3b",
+  "agenda": "Prioritize open PRs and identify one confusing README instruction.",
+  "github": "chiragraokv/NightShift",
+  "sonarProject": "chiragraokv_NightShift",
+  "allowEdits": false,
+  "publish": false
+}
