@@ -15,7 +15,8 @@ type Saved = { config: Config; deadline: number };
 async function wizard(): Promise<Config> {
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   try {
-    const mode = await rl.question("1) Dev   2) Research\nMode: ");
+    const mode = (await rl.question("1) Dev   2) Research\nMode: ")).trim().toLowerCase();
+    if (!["1", "2", "dev", "research"].includes(mode)) throw new Error("Choose Dev or Research");
     const repo = resolve(await rl.question("Trusted Git checkout [.]: ") || ".");
     const hours = Number(await rl.question("Time budget in hours [7]: ") || "7");
     const common = { repo, revision: "HEAD", hours, model: process.env.OMEGA_MODEL ?? "ollama:qwen2.5:3b" };
@@ -27,7 +28,6 @@ async function wizard(): Promise<Config> {
         github: await rl.question("GitHub owner/repo for PR review (optional): ") || undefined,
         sonarProject: await rl.question("SonarCloud project key (optional): ") || undefined };
     }
-    if (mode !== "2" && mode !== "research") throw new Error("Choose Dev or Research");
     const question = await rl.question("Research question: ");
     const data = await rl.question("Data and paths: ");
     const metric = await rl.question("Metric: ");
