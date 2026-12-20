@@ -2,9 +2,12 @@
   "name": "night-shift",
   "version": "0.1.0",
   "type": "module",
+  "bin": { "night-shift": "dist/cli.js" },
+  "files": ["dist/*.js", "config.example.json", "research.example.json", "examples/"],
   "engines": { "node": ">=24" },
   "scripts": {
     "build": "tsc -p tsconfig.json",
+    "prepare": "npm run build",
     "test": "npm run build && node --test dist/test/*.test.js",
     "start": "node dist/cli.js",
     "dashboard": "node dist/dashboard.js"

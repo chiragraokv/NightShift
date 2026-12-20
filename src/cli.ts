@@ -9,15 +9,16 @@ import { ensureDirectory, log, read, save, Shift } from "./runtime.js";
 import { git } from "./edit.js";
 import { supervise } from "./job.js";
 import { dev, research, type Config } from "./workflows.js";
+import { addWorkspace, listWorkspaces, stateDirectory, type Workspace } from "./workspaces.js";
 
 type Saved = { config: Config; deadline: number };
 
-async function wizard(): Promise<Config> {
+async function wizard(workspace?: Workspace): Promise<Config> {
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   try {
     const mode = (await rl.question("1) Dev   2) Research\nMode: ")).trim().toLowerCase();
     if (!["1", "2", "dev", "research"].includes(mode)) throw new Error("Choose Dev or Research");
-    const repo = resolve(await rl.question("Trusted Git checkout [.]: ") || ".");
+    const repo = workspace?.repo ?? resolve(await rl.question("Trusted Git checkout [.]: ") || ".");
     const hours = Number(await rl.question("Time budget in hours [7]: ") || "7");
     const common = { repo, revision: "HEAD", hours, model: process.env.OMEGA_MODEL ?? "ollama:qwen2.5:3b" };
     if (mode === "1" || mode === "dev") {
@@ -40,6 +41,34 @@ async function wizard(): Promise<Config> {
     const cpuSeconds = Number(await rl.question("Experiment CPU seconds [3600]: ") || "3600");
     return { ...common, mode: "research", question, data, metric, script, path, args, smokeArgs, cpuSeconds, zotero: { library, key } };
   } finally { rl.close(); }
+}
+
+async function selectWorkspace(): Promise<Workspace | undefined> {
+  if (!process.stdin.isTTY) throw new Error("The dashboard needs a terminal. Use --help for commands.");
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    while (true) {
+      const workspaces = await listWorkspaces();
+      console.log("\nNight Shift workspaces");
+      workspaces.forEach(({ name, repo }, index) => console.log(`${index + 1}) ${name} (${repo})`));
+      const choice = (await rl.question("Select a workspace, [a]dd a workspace, or [q]uit: ")).trim().toLowerCase();
+      if (choice === "q") return;
+      if (choice === "a") {
+        const path = await rl.question("Trusted Git checkout path: ");
+        try {
+          await addWorkspace(path.trim());
+        } catch (error) {
+          console.error(String(error));
+        }
+        continue;
+      }
+      const workspace = workspaces[Number(choice) - 1];
+      if (workspace) return workspace;
+      console.error("Choose a workspace number, a, or q.");
+    }
+  } finally {
+    rl.close();
+  }
 }
 
 function argv(value: unknown): value is string[] {
@@ -98,28 +127,55 @@ function runLocked(dir: string) {
   });
 }
 
+async function start(config: Config, runs: string) {
+  validate(config);
+  config.repo = resolve(config.repo);
+  config.revision = await git(config.repo, ["rev-parse", "--verify", "--end-of-options", `${config.revision ?? "HEAD"}^{commit}`]);
+  if (config.mode === "research" && config.paperSnapshot) config.paperSnapshot = resolve(config.paperSnapshot);
+  const dir = resolve(runs, randomUUID());
+  await ensureDirectory(dir);
+  await save(join(dir, "run.json"), { config, deadline: Date.now() + config.hours * 3_600_000 });
+  console.log(`Run directory: ${dir}`);
+  await runLocked(dir);
+}
+
 async function main() {
-  const [action = "start", ...args] = process.argv.slice(2);
+  const [action, ...args] = process.argv.slice(2);
+  if (action === undefined) {
+    const workspace = await selectWorkspace();
+    if (workspace) await start(await wizard(workspace), join(stateDirectory(), "runs"));
+    return;
+  }
   if (action === "_supervise") return supervise(args[0]);
   if (action === "_execute") return execute(args[0]);
   if (action === "--help") {
-    console.log("night-shift start [--config FILE] [--runs DIR]\nnight-shift resume RUN_DIRECTORY");
+    console.log([
+      "night-shift",
+      "night-shift workspace add REPO",
+      "night-shift workspace list",
+      "night-shift start [--config FILE] [--runs DIR]",
+      "night-shift resume RUN_DIRECTORY"
+    ].join("\n"));
     return;
+  }
+  if (action === "workspace") {
+    if (args.length === 2 && args[0] === "add") {
+      const workspace = await addWorkspace(args[1]);
+      console.log(`${workspace.name}\t${workspace.repo}`);
+      return;
+    }
+    if (args.length === 1 && args[0] === "list") {
+      for (const workspace of await listWorkspaces()) console.log(`${workspace.name}\t${workspace.repo}`);
+      return;
+    }
+    throw new Error("Use workspace add REPO or workspace list");
   }
   if (action === "resume" && args.length === 1) return runLocked(resolve(args[0]));
   if (action !== "start") throw new Error("Use --help for usage");
   const opts = parseArgs({ args, options: { config: { type: "string" }, runs: { type: "string" } } }).values;
   const config = opts.config ? await read<Config>(resolve(opts.config)) : await wizard();
   if (!config) throw new Error("Configuration not found");
-  validate(config);
-  config.repo = resolve(config.repo);
-  config.revision = await git(config.repo, ["rev-parse", "--verify", "--end-of-options", `${config.revision ?? "HEAD"}^{commit}`]);
-  if (config.mode === "research" && config.paperSnapshot) config.paperSnapshot = resolve(config.paperSnapshot);
-  const dir = resolve(opts.runs ?? "runs", randomUUID());
-  await ensureDirectory(dir);
-  await save(join(dir, "run.json"), { config, deadline: Date.now() + config.hours * 3_600_000 });
-  console.log(`Run directory: ${dir}`);
-  await runLocked(dir);
+  await start(config, opts.runs ?? "runs");
 }
 
 main().catch(error => { console.error(String(error)); process.exitCode = 1; });
