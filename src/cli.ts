@@ -11,7 +11,7 @@ import { supervise } from "./job.js";
 import { dev, research, type Config } from "./workflows.js";
 import { autonomous, type AutonomousConfig } from "./autonomous.js";
 import { detectProviders, loadSettings, saveSettings, saveZoteroKey, type Provider, type Settings } from "./settings.js";
-import { addWorkspace, listWorkspaces, saveWorkspace, stateDirectory, type Workspace } from "./workspaces.js";
+import { addWorkspace, discoverCommands, listWorkspaces, saveWorkspace, stateDirectory, type Workspace } from "./workspaces.js";
 
 type Saved = { config: Config | AutonomousConfig; deadline: number };
 
@@ -102,9 +102,21 @@ async function configureWorkspace(workspace: Workspace, settings: Settings): Pro
   try {
     if (!workspace.agenda) workspace.agenda = (await rl.question(`Agenda for ${workspace.name}: `)).trim();
     if (!workspace.agenda) throw new Error("A workspace agenda is required");
+    if (!workspace.allowlist) {
+      workspace.allowlist = [];
+      const candidates = await discoverCommands(workspace.repo);
+      if (candidates.length) {
+        console.log("Discovered project commands. Approve commands Night Shift may run for verification.");
+        for (const argv of candidates) {
+          const answer = (await rl.question(`Approve ${argv.join(" ")}? [y/N]: `)).trim().toLowerCase();
+          if (answer === "y") workspace.allowlist.push(argv);
+        }
+      }
+      await saveWorkspace(workspace);
+    }
     while (true) {
-      console.log(`\n${workspace.name}\nAgenda: ${workspace.agenda}\nMode: ${workspace.mode ?? "auto"}\nProvider: ${workspace.provider ?? settings.provider}\nHours: ${workspace.hours ?? settings.hours}\nAgents: ${workspace.concurrency ?? settings.concurrency}`);
-      const choice = (await rl.question("[Enter] Start, [a]genda, [m]ode, [p]rovider, [h]ours, [c]oncurrency, [q]uit: ")).trim().toLowerCase();
+      console.log(`\n${workspace.name}\nAgenda: ${workspace.agenda}\nMode: ${workspace.mode ?? "auto"}\nProvider: ${workspace.provider ?? settings.provider}\nHours: ${workspace.hours ?? settings.hours}\nAgents: ${workspace.concurrency ?? settings.concurrency}\nApproved commands: ${workspace.allowlist.length}`);
+      const choice = (await rl.question("[Enter] Start, [a]genda, [m]ode, [p]rovider, [h]ours, [c]oncurrency, [v]erification, [q]uit: ")).trim().toLowerCase();
       if (choice === "q") return;
       if (choice === "a") workspace.agenda = (await rl.question("Agenda: ")).trim();
       if (choice === "m") {
@@ -119,6 +131,13 @@ async function configureWorkspace(workspace: Workspace, settings: Settings): Pro
       }
       if (choice === "h") workspace.hours = Number(await rl.question("Hours: "));
       if (choice === "c") workspace.concurrency = Number(await rl.question("Concurrent agents: "));
+      if (choice === "v") {
+        workspace.allowlist = [];
+        for (const argv of await discoverCommands(workspace.repo)) {
+          const answer = (await rl.question(`Approve ${argv.join(" ")}? [y/N]: `)).trim().toLowerCase();
+          if (answer === "y") workspace.allowlist.push(argv);
+        }
+      }
       await saveWorkspace(workspace);
       if (!choice) return workspace;
     }

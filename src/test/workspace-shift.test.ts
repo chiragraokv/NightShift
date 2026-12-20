@@ -20,12 +20,17 @@ test("workspace shift integrates a fake worker commit and leaves source checkout
   try {
     await exec("git", ["init", "-q", repo]);
     await writeFile(join(repo, "README.md"), "Example project\n");
-    await git(repo, "add", "README.md");
+    await writeFile(join(repo, "package.json"), JSON.stringify({ scripts: { test: "node -e \"process.exit(0)\"" } }));
+    await git(repo, "add", "README.md", "package.json");
     await git(repo, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "initial");
     const fake = join(bin, "codex");
     await writeFile(fake, `#!/usr/bin/env node\nconst fs=require('node:fs');\nconst args=process.argv.slice(2);\nif(args[0]==='--version'||args[0]==='login'){console.log('ready');process.exit(0)}\nif(args[0]==='exec'){if(args.at(-1).includes('implementation worker')) fs.writeFileSync('worker.txt','verified change\\n');console.log('done');process.exit(0)}\nprocess.exit(1);\n`, { mode: 0o755 });
     const env = { ...process.env, NIGHT_SHIFT_HOME: join(root, "state"), PATH: bin + ":" + process.env.PATH };
     await exec(process.execPath, [cli, "workspace", "add", repo, "Improve the example"], { env });
+    const workspaceFile = join(root, "state", "workspaces", (await readdir(join(root, "state", "workspaces")))[0]);
+    const workspace = JSON.parse(await readFile(workspaceFile, "utf8")) as Record<string, unknown>;
+    workspace.allowlist = [["npm", "run", "test"]];
+    await writeFile(workspaceFile, JSON.stringify(workspace));
     await writeFile(join(root, "state", "settings.json"), JSON.stringify({ provider: "codex", hours: 0.1, concurrency: 1 }));
     await exec(process.execPath, [cli, "start", "repo"], { env });
     const run = join(root, "state", "runs", (await readdir(join(root, "state", "runs")))[0]);
