@@ -21,11 +21,12 @@ async function repoEvidence(repo: string) {
   return { files: files.slice(0, 250), readme: content, tests, experiments };
 }
 
-async function projectCheck(repo: string, shift: Shift) {
-  const manifest = await readFile(join(repo, "package.json"), "utf8").then(JSON.parse, () => null) as { scripts?: Record<string, string> } | null;
-  if (!manifest?.scripts?.test) return { command: "none discovered", code: 0, output: "No package test script found" };
-  const result = await command(["npm", "test"], repo, Math.min(120000, shift.remaining()));
-  return { command: "npm test", code: result.code, output: result.output.slice(-2000) };
+async function projectCheck(repo: string, shift: Shift, allowed: string[][]) {
+  const argv = allowed.find(command => command.join(" ") === "npm run test" ||
+    command.join(" ") === "python3 -m pytest -q" || command.join(" ") === "cargo test" || command.join(" ") === "go test ./...");
+  if (!argv) return { command: "none approved", code: 0, output: "No approved test command" };
+  const result = await command(argv, repo, Math.min(120000, shift.remaining()));
+  return { command: argv.join(" "), code: result.code, output: result.output.slice(-2000) };
 }
 
 function roles(mode: AutonomousConfig["mode"]) {
@@ -49,6 +50,7 @@ export async function autonomous(shift: Shift, config: AutonomousConfig) {
     return reviewBranch;
   });
   const evidence = await shift.step("discovery", () => repoEvidence(review));
+  const baseline = await shift.step("baseline-tests", () => projectCheck(review, shift, workspace.allowlist ?? []));
   const key = await zoteroKey();
   const sources = config.zoteroLibrary && key && config.mode !== "dev"
     ? await shift.step("literature-search", async () => searchPapers(config.zoteroLibrary!, workspace.agenda!, key).catch(error => {
@@ -79,9 +81,11 @@ export async function autonomous(shift: Shift, config: AutonomousConfig) {
     try {
       task.output = await providerTask(shift, provider, task.worktree, `task-${task.id}`, prompt);
       const finalized = await shift.step(`finalize-${task.id}`, async () => {
-        const check = await projectCheck(task.worktree, shift);
-        if (check.code) throw new Error(`Verification failed for ${task.id}: ${check.output}`);
         await git(task.worktree, ["add", "-A"]);
+        await git(task.worktree, ["diff", "--cached", "--check"]);
+        const check = await projectCheck(task.worktree, shift, workspace.allowlist ?? []);
+        if (check.command === "none approved") throw new Error("No approved test command. Approve project commands in workspace settings.");
+        if (check.code && !(baseline.code && check.code === baseline.code && check.output === baseline.output)) throw new Error(`Verification failed for ${task.id}: ${check.output}`);
         const changed = await git(task.worktree, ["diff", "--cached", "--quiet"]).then(() => false, () => true);
         if (changed) await git(task.worktree, ["-c", "user.name=Night Shift", "-c", "user.email=night-shift@users.noreply.github.com", "commit", "-m", `Night Shift ${task.role}`]);
         const head = await git(task.worktree, ["rev-parse", "HEAD"]);
@@ -116,7 +120,7 @@ export async function autonomous(shift: Shift, config: AutonomousConfig) {
     await log(shift.dir, "integration", { id: task.id, status: task.status });
     await events.emit("integrate.result", { state: task.status }, task.id, task.id);
   }
-  const finalCheck = await projectCheck(review, shift);
+  const finalCheck = await projectCheck(review, shift, workspace.allowlist ?? []);
   await log(shift.dir, "review-verification", finalCheck);
   const changed = await git(review, ["diff", "--name-only", config.revision, "HEAD"]);
   const report = `# Night Shift morning report\n\nWorkspace: ${workspace.name}\nAgenda: ${workspace.agenda}\nMode: ${config.mode}\nProvider: ${provider}\nReview worktree: ${review}\n\n## Lead plan\n${lead}\n\n## Workers\n${tasks.map(task => `### ${task.role}\nStatus: ${task.status}\nCommit: ${task.commit ?? "none"}\nWorker notes (unverified):\n${task.output ?? ""}`).join("\n\n")}\n\n## Integrated files\n${changed || "No changes integrated"}\n\n## Review verification\n${finalCheck.command} exited ${finalCheck.code}\n${finalCheck.output}\n\n## Zotero sources\n${sources.map(source => `- ${source.title} ${source.link}`).join("\n") || "No Zotero sources"}\n`;
