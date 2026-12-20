@@ -258,7 +258,8 @@ async function main() {
   if (["status", "logs", "review", "stop"].includes(action)) {
     if (action === "status") {
       for (const dir of await runs()) {
-        const report = await readFile(join(dir, "morning.md"), "utf8").then(() => "complete", () => "running or interrupted");
+        const report = await readFile(join(dir, "morning.md"), "utf8").then(() => "complete", async () =>
+          readFile(join(dir, "incomplete.md"), "utf8").then(() => "interrupted", () => "running"));
         console.log(`${dir}\t${report}`);
       }
       return;
