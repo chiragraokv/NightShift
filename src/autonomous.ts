@@ -8,6 +8,7 @@ import { EventWriter, type RunState } from "./orchestration/events.js";
 import { parsePlan, plannerInstructions } from "./orchestration/planner.js";
 import { needsHumanReview, parseReview, type Review } from "./orchestration/review.js";
 import { integrateCommit } from "./orchestration/integrate.js";
+import { renderReport, type Report } from "./orchestration/report.js";
 import { newFailures } from "./orchestration/verify.js";
 import { ceiling, nextLimit, selectTasks, type Outcome } from "./orchestration/swarm.js";
 import { applyDelta, type Task as BoardTask } from "./orchestration/board.js";
@@ -19,7 +20,7 @@ import type { Workspace } from "./workspaces.js";
 
 export type AutonomousConfig = { workspace: Workspace; provider: Provider; mode: "dev" | "research" | "auto"; hours: number; concurrency: number; model: string; zoteroLibrary?: string; revision: string };
 
-type Task = { id: string; role: string; description: string; worktree: string; status: string; plan: BoardTask; output?: string; commit?: string; measurements?: Measurement[]; review?: Review | "unavailable" };
+type Task = { id: string; role: string; description: string; worktree: string; status: string; plan: BoardTask; output?: string; failure?: string; commit?: string; measurements?: Measurement[]; review?: Review | "unavailable" };
 
 async function projectCheck(repo: string, shift: Shift, allowed: string[][]) {
   const argv = allowed.find(command => command.join(" ") === "npm run test" ||
@@ -154,7 +155,8 @@ export async function autonomous(shift: Shift, config: AutonomousConfig) {
         }
       } catch (error) {
         task.status = error instanceof ProviderError && error.kind === "credits" ? "credits" : "failed";
-        task.output = String(error);
+        task.failure = String(error);
+        task.output = task.failure;
       }
       await writeFile(join(shift.dir, "agents", task.id, "agent.log"), redact(task.output ?? ""), { mode: 0o600 });
       await log(shift.dir, "worker-result", { id: task.id, status: task.status, commit: task.commit ?? "" });
@@ -186,16 +188,22 @@ export async function autonomous(shift: Shift, config: AutonomousConfig) {
   const changed = await git(review, ["diff", "--name-only", config.revision, "HEAD"]);
   const measured = tasks.flatMap(task => task.measurements ?? []);
   const summary = summarizeMeasurements(measured);
-  const report = `# Night Shift morning report\n\nWorkspace: ${workspace.name}\nAgenda: ${workspace.agenda}\nMode: ${config.mode}\nProvider: ${provider}\nReview worktree: ${review}\n\n## Lead plan\n${lead}\n\n## Workers\n${tasks.map(task => `### ${task.role}\nStatus: ${task.status}\nCommit: ${task.commit ?? "none"}\nIndependent review: ${task.review ? JSON.stringify(task.review) : "not run"}\nWorker notes (unverified):\n${task.output ?? ""}`).join("\n\n")}\n\n## Integrated files\n${changed || "No changes integrated"}\n\n## Research measurements\n${summary.map(item => `- ${item.variant}: ${item.mean ?? "missing"} ± ${item.std ?? "missing"} (n=${item.n})`).join("\n") || "No measured experiments"}\n\n## Review verification\n${finalCheck.command} exited ${finalCheck.code}\nNew failures: ${finalRegressions.join(", ") || "none detected"}\n${finalCheck.output}\n\n## Zotero sources\n${sources.map(source => `- ${source.title} ${source.link}`).join("\n") || "No Zotero sources"}\n`;
-  await saveText(join(shift.dir, "morning.md"), report);
-  await save(join(shift.dir, "report.json"), {
-    schemaVersion: 1, workspace: workspace.name, agenda: workspace.agenda, mode: config.mode,
-    provider, reviewWorktree: review, integratedFiles: changed.split("\n").filter(Boolean),
+  const runEvents = (await readFile(join(shift.dir, "events.jsonl"), "utf8")).trim().split("\n").filter(Boolean).map(line => JSON.parse(line));
+  const structured: Report = {
+    schemaVersion: 1, run: shift.dir, workspace: workspace.name, agenda: workspace.agenda ?? "", mode: config.mode,
+    provider, reviewWorktree: review, reviewBranch, integratedFiles: changed.split("\n").filter(Boolean),
     verification: { command: finalCheck.command, code: finalCheck.code, newFailures: finalRegressions, output: redact(finalCheck.output) },
     measurements: measured, researchSummary: summary,
-    tasks: tasks.map(task => ({ id: task.id, role: task.role, state: task.status, commit: task.commit ?? null, review: task.review ?? null, summary: redact((task.output ?? "").slice(-2000)) })),
-    sources: sources.map(source => ({ title: source.title, link: source.link, basis: source.basis }))
-  });
+    tasks: tasks.map(task => ({ id: task.id, role: task.role, state: task.status, goal: task.plan.goal,
+      commit: task.commit ?? null, log: join(shift.dir, "agents", task.id, "agent.log"),
+      review: task.review ?? null, failure: task.failure ? redact(task.failure) : null,
+      summary: redact((task.output ?? "").slice(-2000)) })),
+    sources: sources.map(source => ({ title: source.title, link: source.link, basis: source.basis })),
+    events: runEvents
+  };
+  const report = renderReport(structured);
+  await saveText(join(shift.dir, "morning.md"), report);
+  await save(join(shift.dir, "report.json"), structured);
   state.phase = "finished";
   state.tasks = tasks.map(task => ({ id: task.id, role: task.role, state: task.status, commit: task.commit }));
   state.updatedAt = new Date().toISOString();

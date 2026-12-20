@@ -268,9 +268,10 @@ async function main() {
       "night-shift setup | settings | providers",
       "night-shift workspace add REPO [AGENDA]",
       "night-shift workspace list",
+      "night-shift approve-command WORKSPACE -- COMMAND [ARG...]",
       "night-shift start [--config FILE] [--runs DIR]",
       "night-shift start WORKSPACE [--mode auto|dev|research] [--hours N] [--provider NAME]",
-      "night-shift status | logs [RUN_ID] | review [RUN_ID] | stop [RUN_ID] | resume RUN_DIRECTORY"
+      "night-shift status | logs [RUN_ID] | review [RUN_ID] [--json] [--task TASK_ID] | stop [RUN_ID] | resume RUN_DIRECTORY"
     ].join("\n"));
     return;
   }
@@ -278,7 +279,10 @@ async function main() {
   if (action === "providers") { for (const item of await detectProviders()) console.log(`${item.provider}\t${item.available ? item.detail : "unavailable"}`); return; }
   if (["status", "logs", "review", "stop"].includes(action)) {
     const json = args.includes("--json");
-    const runId = args.find(arg => arg !== "--json");
+    const taskFlag = args.indexOf("--task");
+    const taskId = taskFlag >= 0 ? args[taskFlag + 1] : undefined;
+    if (taskFlag >= 0 && (!taskId || action !== "review")) throw new Error("Use review --task TASK_ID");
+    const runId = args.filter((arg, index) => arg !== "--json" && arg !== "--task" && (taskFlag < 0 || index !== taskFlag + 1))[0];
     if (action === "status") {
       const records: unknown[] = [];
       for (const dir of await runs()) {
@@ -301,6 +305,15 @@ async function main() {
     if (action === "review" && json) {
       const report = await read<Record<string, unknown>>(join(dir, "report.json"));
       if (!report) throw new Error("Structured report unavailable for this run");
+      if (taskId) {
+        const task = (report.tasks as Array<{ id: string; commit: string | null }>).find(item => item.id === taskId);
+        if (!task) throw new Error("Task not found in report");
+        if (task.commit && !/^[a-f0-9]{40}$/.test(task.commit)) throw new Error("Invalid commit in report");
+        const saved = await read<Saved>(join(dir, "run.json"));
+        if (!saved || !isAutonomous(saved.config)) throw new Error("Task diff requires a workspace shift");
+        const diff = task.commit ? await git(saved.config.workspace.repo, ["show", "--format=fuller", "--no-ext-diff", task.commit]) : "";
+        console.log(JSON.stringify({ schemaVersion: 1, task, diff })); return;
+      }
       console.log(JSON.stringify(report)); return;
     }
     const path = join(dir, action === "logs" ? "shift.jsonl" : "morning.md");
@@ -318,6 +331,19 @@ async function main() {
       return;
     }
     throw new Error("Use workspace add REPO [AGENDA] or workspace list");
+  }
+  if (action === "approve-command") {
+    const divider = args.indexOf("--");
+    if (divider !== 1 || args.length < 3) throw new Error("Use approve-command WORKSPACE -- COMMAND [ARG...]");
+    const workspace = (await listWorkspaces()).find(item => item.id === args[0] || item.name === args[0]);
+    if (!workspace) throw new Error("Workspace not found");
+    const approved = args.slice(2);
+    if (approved.some(part => !part || part.includes("\0"))) throw new Error("Invalid command argument");
+    workspace.allowlist ??= [];
+    if (!workspace.allowlist.some(command => JSON.stringify(command) === JSON.stringify(approved))) workspace.allowlist.push(approved);
+    await saveWorkspace(workspace);
+    console.log(JSON.stringify({ workspace: workspace.name, approved }));
+    return;
   }
   if (action === "resume" && (args.length === 1 || args.length === 3 && args[1] === "--provider")) {
     const dir = resolve(args[0]);

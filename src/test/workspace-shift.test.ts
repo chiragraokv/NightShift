@@ -27,10 +27,10 @@ test("workspace shift integrates a fake worker commit and leaves source checkout
     await writeFile(fake, `#!/usr/bin/env node\nconst fs=require('node:fs');\nconst args=process.argv.slice(2);\nif(args[0]==='--version'||args[0]==='login'){console.log('ready');process.exit(0)}\nif(args[0]==='exec'){if(args.at(-1).includes('lead agent')){console.log(JSON.stringify({add:[{kind:'dev.test',title:'Add worker file',why:'agenda',goal:'Add a file',doneWhen:['worker.txt exists'],verify:[{argv:['npm','run','test'],expect:'exit0'}],predictedPaths:['worker.txt'],mayEdit:true,dependsOn:[],estMinutes:10,impact:3,confidence:4,budget:{wallMinutes:20,maxAttempts:2}}],update:[],cancel:[],notes:'One task',reportHints:[]}));}else{fs.writeFileSync('worker.txt','verified change\\n');console.log('done')}process.exit(0)}\nprocess.exit(1);\n`, { mode: 0o755 });
     const env = { ...process.env, NIGHT_SHIFT_HOME: join(root, "state"), PATH: bin + ":" + process.env.PATH };
     await exec(process.execPath, [cli, "workspace", "add", repo, "Improve the example"], { env });
+    await exec(process.execPath, [cli, "approve-command", "repo", "--", "npm", "run", "test"], { env });
     const workspaceFile = join(root, "state", "workspaces", (await readdir(join(root, "state", "workspaces")))[0]);
-    const workspace = JSON.parse(await readFile(workspaceFile, "utf8")) as Record<string, unknown>;
-    workspace.allowlist = [["npm", "run", "test"]];
-    await writeFile(workspaceFile, JSON.stringify(workspace));
+    const workspace = JSON.parse(await readFile(workspaceFile, "utf8")) as { allowlist: string[][] };
+    assert.deepEqual(workspace.allowlist, [["npm", "run", "test"]]);
     await writeFile(join(root, "state", "settings.json"), JSON.stringify({ provider: "codex", hours: 0.1, concurrency: 1 }));
     await exec(process.execPath, [cli, "start", "repo"], { env });
     const run = join(root, "state", "runs", (await readdir(join(root, "state", "runs")))[0]);
@@ -45,8 +45,10 @@ test("workspace shift integrates a fake worker commit and leaves source checkout
     assert.equal(await readFile(join(run, "worktree", "worker.txt"), "utf8"), "verified change\n");
     const state = JSON.parse(await readFile(join(run, "state.json"), "utf8")) as { phase: string };
     assert.equal(state.phase, "finished");
-    const structured = JSON.parse((await exec(process.execPath, [cli, "review", "--json"], { env })).stdout) as { integratedFiles: string[] };
+    const structured = JSON.parse((await exec(process.execPath, [cli, "review", "--json"], { env })).stdout) as { integratedFiles: string[]; tasks: Array<{ id: string }> };
     assert.deepEqual(structured.integratedFiles, ["worker.txt"]);
+    const taskReview = JSON.parse((await exec(process.execPath, [cli, "review", "--json", "--task", structured.tasks[0].id], { env })).stdout) as { diff: string };
+    assert.match(taskReview.diff, /verified change/);
     const events = (await readFile(join(run, "events.jsonl"), "utf8")).trim().split("\n").map(line => JSON.parse(line) as { type: string });
     assert.ok(events.filter(event => event.type === "planner.plan").length >= 2);
   } finally { await rm(root, { recursive: true, force: true }); }
