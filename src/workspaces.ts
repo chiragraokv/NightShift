@@ -4,24 +4,33 @@ import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { git } from "./edit.js";
 import { ensureDirectory, read, save } from "./runtime.js";
+import type { Provider } from "./settings.js";
 
-export type Workspace = { id: string; name: string; repo: string };
+export type Workspace = { id: string; name: string; repo: string; agenda?: string; mode?: "dev" | "research" | "auto"; provider?: Provider; hours?: number; concurrency?: number; branch?: string };
 
 export function stateDirectory() {
   return resolve(process.env.NIGHT_SHIFT_HOME || join(homedir(), ".nightshift"));
 }
 
-export async function addWorkspace(path: string): Promise<Workspace> {
+export async function addWorkspace(path: string, agenda?: string): Promise<Workspace> {
   if (!path.trim()) throw new Error("Enter a local Git checkout path");
   const checkout = path.startsWith("~/") ? join(homedir(), path.slice(2)) : resolve(path);
   const repo = await realpath(await git(checkout, ["rev-parse", "--show-toplevel"]));
   await git(repo, ["rev-parse", "--verify", "HEAD^{commit}"]);
   const id = createHash("sha256").update(repo).digest("hex");
-  const workspace = { id, name: basename(repo), repo };
+  const existing = await read<Workspace>(join(stateDirectory(), "workspaces", id + ".json"));
+  const branch = await git(repo, ["branch", "--show-current"]);
+  const workspace = { id, name: basename(repo), repo, branch, ...existing, ...(agenda ? { agenda } : {}) };
   const dir = join(stateDirectory(), "workspaces");
   await ensureDirectory(dir);
   await save(join(dir, id + ".json"), workspace);
   return workspace;
+}
+
+export async function saveWorkspace(workspace: Workspace) {
+  if (!workspace.agenda?.trim()) throw new Error("A workspace agenda is required");
+  await ensureDirectory(join(stateDirectory(), "workspaces"));
+  await save(join(stateDirectory(), "workspaces", workspace.id + ".json"), workspace);
 }
 
 export async function listWorkspaces(): Promise<Workspace[]> {

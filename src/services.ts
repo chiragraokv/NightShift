@@ -40,6 +40,17 @@ export async function checks(repo: string, pr: Pull, context: string, app: strin
 
 export interface Paper { title: string; link: string; text: string; basis: string }
 interface Item { key: string; links?: { alternate?: { href: string } }; data: { title?: string; abstractNote?: string; DOI?: string; itemType: string } }
+export async function searchPapers(library: string, agenda: string, token: string): Promise<Paper[]> {
+  if (!/^(users|groups)\/\d+$/.test(library)) throw new Error("Invalid Zotero library");
+  const terms = agenda.split(/\s+/).filter(word => word.length > 4).slice(0, 4);
+  const query = new URLSearchParams({ q: terms.join(" "), limit: "20", itemType: "-attachment" });
+  const items = await api<Item[]>("https://api.zotero.org", `/${library}/items/top?${query}`,
+    { "Zotero-API-Key": token, "Zotero-API-Version": "3" });
+  return items.filter(item => item.data.title).map(item => ({
+    title: item.data.title!, link: item.links?.alternate?.href ?? `https://www.zotero.org/${library}/items/${item.key}`,
+    text: item.data.abstractNote ?? "", basis: item.data.abstractNote ? "abstract" : "title only"
+  }));
+}
 export async function papers(collection?: { library: string; key: string; fullText?: boolean }, snapshot?: string): Promise<Paper[]> {
   if (snapshot) {
     const result = JSON.parse(await readFile(snapshot, "utf8")) as Paper[];
