@@ -2,7 +2,7 @@ import { open } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { command, ensureDirectory, localEnv, log, read, save, type Shift } from "./runtime.js";
+import { command, ensureDirectory, localEnv, log, read, redact, save, type Shift } from "./runtime.js";
 
 export type Job = { argv: string[]; cwd: string; deadline: number; cpuSeconds: number; env?: Record<string, string> };
 export type JobResult = { code: number; output: string };
@@ -19,7 +19,7 @@ export async function supervise(dir: string) {
     await log(dir, "job-started", { pid: process.pid, argv: job.argv });
     const result = await command(["prlimit", `--cpu=${job.cpuSeconds}:${job.cpuSeconds}`, "--core=0", "--",
       ...job.argv], job.cwd, Math.max(1, job.deadline - Date.now()), { ...localEnv(), ...job.env, ...(process.env.WANDB_API_KEY ? { WANDB_API_KEY: process.env.WANDB_API_KEY } : {}) });
-    await save(join(dir, "job-result.json"), result);
+    await save(join(dir, "job-result.json"), { ...result, output: redact(result.output) });
     await log(dir, "job-completed", result.code);
   } catch (error) {
     await save(join(dir, "job-result.json"), { code: 1, output: String(error) });
