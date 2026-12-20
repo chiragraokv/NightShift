@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { randomUUID } from "node:crypto";
-import { readdir, readFile } from "node:fs/promises";
+import { readdir, readFile, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
@@ -10,6 +10,7 @@ import { git } from "./edit.js";
 import { supervise } from "./job.js";
 import { dev, research, type Config } from "./workflows.js";
 import { autonomous, type AutonomousConfig } from "./autonomous.js";
+import { EventWriter } from "./orchestration/events.js";
 import { detectProviders, loadSettings, saveSettings, saveZoteroKey, type Provider, type Settings } from "./settings.js";
 import { addWorkspace, discoverCommands, listWorkspaces, saveWorkspace, stateDirectory, type Workspace } from "./workspaces.js";
 
@@ -175,6 +176,7 @@ async function execute(dir: string) {
   try {
     const report = isAutonomous(config) ? await autonomous(shift, config) : config.mode === "dev" ? await dev(shift, config) : await research(shift, config);
     await saveText(join(dir, "morning.md"), report);
+    await rm(join(dir, "incomplete.md"), { force: true });
     await log(dir, "report-written", "morning.md");
     console.log(join(dir, "morning.md"));
   } catch (error) {
@@ -328,6 +330,7 @@ async function main() {
       saved.config.provider = provider;
       if (provider === "ollama") saved.config.model = `ollama:${available.models?.[0]}`;
       await save(join(dir, "run.json"), saved);
+      await (await EventWriter.open(dir)).emit("provider.switch", { provider });
     }
     return runLocked(dir);
   }
