@@ -13,7 +13,7 @@ Target: `.agents/night-shift-claude_plan_2.2.md`. Worktree: `night_shift_v2_2`.
 | Providers | Installed CLI detection, Codex, Claude Code, Tirion, Ollama calls, usage-limit classification, manual provider switching and resumption. |
 | Research | Validated experiment specs, approved commands, smoke gate, seeded trials, persisted jobs, metric aggregation, optional W&B wrapper and local offline records. |
 | Reports and UI files | Atomic `state.json`, sequenced `events.jsonl`, `report.json`, code-generated `morning.md`, JSON CLI outputs, task diffs, command approval, supervisor heartbeat. |
-| Security | Secret redaction for application JSON and text writers, reduced experiment environment, process-group cancellation, private output files. |
+| Security | Secret redaction for application JSON and text writers, provider-specific and experiment environments, process-group cancellation, private output files, full fake-shift Zotero canary check. |
 
 The offline test suite uses fake providers and real Git worktrees. It covers provider switching, source isolation, integration conflicts, replay, command approval, experiment restart, and reports. Run `npm test` from this worktree.
 

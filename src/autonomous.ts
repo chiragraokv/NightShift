@@ -154,6 +154,7 @@ export async function autonomous(shift: Shift, config: AutonomousConfig) {
           const introduced = newFailures(baseline, check);
           if (introduced.length) throw new Error(`Verification failed for ${task.id}: ${introduced.join(", ")}\n${check.output}`);
           const changed = await git(task.worktree, ["diff", "--cached", "--quiet"]).then(() => false, () => true);
+          if (changed && !task.plan.mayEdit) throw new Error(`Read-only task ${task.id} modified files`);
           if (changed) await git(task.worktree, ["-c", "user.name=Night Shift", "-c", "user.email=night-shift@users.noreply.github.com", "commit", "-m", `Night Shift ${task.role}`]);
           const head = await git(task.worktree, ["rev-parse", "HEAD"]);
           return { check, commit: head === roundBase ? "" : head };
@@ -185,7 +186,6 @@ export async function autonomous(shift: Shift, config: AutonomousConfig) {
       await events.state(state);
     }));
     allTasks.push(...tasks);
-    if (tasks.some(task => task.status === "credits")) throw new ProviderError("credits", `${provider} usage limit reached. Run night-shift resume ${shift.dir} --provider NAME`);
     for (const task of tasks.filter(task => task.commit && task.status === "completed")) {
       task.status = await shift.step(`integrate-${task.id}`,
         () => integrateCommit(review, task.commit!, Math.min(60000, shift.remaining())));
@@ -198,7 +198,11 @@ export async function autonomous(shift: Shift, config: AutonomousConfig) {
     }
     outcomes = tasks.map(task => task.status === "integrated" ? "verified" : task.status === "credits" ? "usage-limit" : task.status === "conflict" ? "conflict" : "failed");
     await save(join(shift.dir, "tasks.json"), board);
-    if (degraded || !tasks.some(task => task.status === "integrated")) break;
+    if (tasks.some(task => task.status === "credits")) {
+      await events.emit("provider.error", { provider, kind: "credits", stage: "worker" });
+      throw new ProviderError("credits", `${provider} usage limit reached. Run night-shift resume ${shift.dir} --provider NAME`);
+    }
+    if (degraded || !tasks.some(task => task.status === "integrated" || task.status === "completed")) break;
   }
   const tasks = allTasks;
   const finalCheck = await projectCheck(review, shift, workspace.allowlist ?? []);

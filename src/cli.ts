@@ -167,6 +167,11 @@ function validate(c: Config) {
 async function execute(dir: string) {
   const saved = await read<Saved>(join(dir, "run.json"));
   if (!saved) throw new Error("Run does not exist");
+  const currentState = await read<{ phase?: string }>(join(dir, "state.json"));
+  if (currentState?.phase === "finished" && await readFile(join(dir, "morning.md"), "utf8").then(() => true, () => false)) {
+    console.log(join(dir, "morning.md"));
+    return;
+  }
   const { config, deadline } = saved;
   if (config.model.startsWith("ollama:")) {
     process.env.OMEGA_MODEL_FIRST_BYTE_TIMEOUT_MS ??= "300000";
@@ -185,7 +190,8 @@ async function execute(dir: string) {
     console.log(join(dir, "morning.md"));
   } catch (error) {
     await log(dir, "interrupted-or-failed", String(error));
-    await saveText(join(dir, "incomplete.md"), `# Incomplete shift\n\n${String(error)}\n\nSee shift.jsonl and omega.json.\n`);
+    const state = await read<Record<string, unknown>>(join(dir, "state.json"));
+    await saveText(join(dir, "incomplete.md"), `# Incomplete shift\n\n${String(error)}\n\nLast state: ${JSON.stringify(state ?? { phase: "unknown" })}\n\nResume: \`night-shift resume '${dir.replaceAll("'", "'\\''")}'\`\n\nSee shift.jsonl and omega.json.\n`);
     throw error;
   } finally { clearInterval(pulse); }
 }
