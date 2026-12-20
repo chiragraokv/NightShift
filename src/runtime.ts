@@ -7,6 +7,7 @@ import { FileOmegaPort, runOmegaAgent } from "./omega/adapter.js";
 type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 
 const secrets = new Set<string>();
+let stopRequested = false;
 export function registerSecret(value: string) { if (value.length >= 8) secrets.add(value); }
 export function redact(value: string): string {
   let result = value;
@@ -41,6 +42,7 @@ export class Shift {
     this.journal = new FileOmegaPort(dir);
   }
   remaining() {
+    if (stopRequested) throw new Error("Shift stop requested");
     const ms = this.deadline - Date.now();
     if (ms <= 0) throw new Error("Shift deadline reached");
     return ms;
@@ -74,8 +76,30 @@ export async function command(argv: string[], cwd: string, ms: number, env = pro
         try { process.kill(-child.pid, "SIGKILL"); } catch { /* already exited */ }
       }
     }, ms);
-    child.once("error", error => { clearTimeout(timer); reject(error); });
-    child.once("close", code => { clearTimeout(timer); resolve({ code: code ?? 1, output }); });
+    let grace: NodeJS.Timeout | undefined;
+    const stop = () => {
+      stopRequested = true;
+      if (child.pid) {
+        try { process.kill(-child.pid, "SIGTERM"); } catch { /* already exited */ }
+        grace = setTimeout(() => {
+          try { process.kill(-child.pid!, "SIGKILL"); } catch { /* already exited */ }
+        }, 10000);
+      }
+    };
+    process.once("SIGTERM", stop);
+    process.once("SIGINT", stop);
+    const cleanup = () => {
+      clearTimeout(timer);
+      if (grace) clearTimeout(grace);
+      process.removeListener("SIGTERM", stop);
+      process.removeListener("SIGINT", stop);
+    };
+    child.once("error", error => { cleanup(); reject(error); });
+    child.once("close", code => {
+      cleanup();
+      if (stopRequested) reject(new Error("Shift stop requested"));
+      else resolve({ code: code ?? 1, output });
+    });
   });
 }
 
