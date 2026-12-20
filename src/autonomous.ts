@@ -5,6 +5,7 @@ import { checkout, git } from "./edit.js";
 import { command, log, redact, save, saveText, type Shift } from "./runtime.js";
 import { EventWriter, type RunState } from "./orchestration/events.js";
 import { parsePlan, plannerInstructions } from "./orchestration/planner.js";
+import { newFailures } from "./orchestration/verify.js";
 import { ceiling, nextLimit, selectTasks, type Outcome } from "./orchestration/swarm.js";
 import { applyDelta, type Task as BoardTask } from "./orchestration/board.js";
 import { providerTask, ProviderError } from "./providers.js";
@@ -130,7 +131,8 @@ export async function autonomous(shift: Shift, config: AutonomousConfig) {
           await git(task.worktree, ["diff", "--cached", "--check"]);
           const check = await projectCheck(task.worktree, shift, workspace.allowlist ?? []);
           if (task.plan.mayEdit && check.command === "none approved") throw new Error("No approved test command. Approve project commands in workspace settings.");
-          if (check.code && !(baseline.code && check.code === baseline.code && check.output === baseline.output)) throw new Error(`Verification failed for ${task.id}: ${check.output}`);
+          const introduced = newFailures(baseline, check);
+          if (introduced.length) throw new Error(`Verification failed for ${task.id}: ${introduced.join(", ")}\n${check.output}`);
           const changed = await git(task.worktree, ["diff", "--cached", "--quiet"]).then(() => false, () => true);
           if (changed) await git(task.worktree, ["-c", "user.name=Night Shift", "-c", "user.email=night-shift@users.noreply.github.com", "commit", "-m", `Night Shift ${task.role}`]);
           const head = await git(task.worktree, ["rev-parse", "HEAD"]);
@@ -176,16 +178,17 @@ export async function autonomous(shift: Shift, config: AutonomousConfig) {
   }
   const tasks = allTasks;
   const finalCheck = await projectCheck(review, shift, workspace.allowlist ?? []);
+  const finalRegressions = newFailures(baseline, finalCheck);
   await log(shift.dir, "review-verification", finalCheck);
   const changed = await git(review, ["diff", "--name-only", config.revision, "HEAD"]);
   const measured = tasks.flatMap(task => task.measurements ?? []);
   const summary = summarizeMeasurements(measured);
-  const report = `# Night Shift morning report\n\nWorkspace: ${workspace.name}\nAgenda: ${workspace.agenda}\nMode: ${config.mode}\nProvider: ${provider}\nReview worktree: ${review}\n\n## Lead plan\n${lead}\n\n## Workers\n${tasks.map(task => `### ${task.role}\nStatus: ${task.status}\nCommit: ${task.commit ?? "none"}\nWorker notes (unverified):\n${task.output ?? ""}`).join("\n\n")}\n\n## Integrated files\n${changed || "No changes integrated"}\n\n## Research measurements\n${summary.map(item => `- ${item.variant}: ${item.mean ?? "missing"} ± ${item.std ?? "missing"} (n=${item.n})`).join("\n") || "No measured experiments"}\n\n## Review verification\n${finalCheck.command} exited ${finalCheck.code}\n${finalCheck.output}\n\n## Zotero sources\n${sources.map(source => `- ${source.title} ${source.link}`).join("\n") || "No Zotero sources"}\n`;
+  const report = `# Night Shift morning report\n\nWorkspace: ${workspace.name}\nAgenda: ${workspace.agenda}\nMode: ${config.mode}\nProvider: ${provider}\nReview worktree: ${review}\n\n## Lead plan\n${lead}\n\n## Workers\n${tasks.map(task => `### ${task.role}\nStatus: ${task.status}\nCommit: ${task.commit ?? "none"}\nWorker notes (unverified):\n${task.output ?? ""}`).join("\n\n")}\n\n## Integrated files\n${changed || "No changes integrated"}\n\n## Research measurements\n${summary.map(item => `- ${item.variant}: ${item.mean ?? "missing"} ± ${item.std ?? "missing"} (n=${item.n})`).join("\n") || "No measured experiments"}\n\n## Review verification\n${finalCheck.command} exited ${finalCheck.code}\nNew failures: ${finalRegressions.join(", ") || "none detected"}\n${finalCheck.output}\n\n## Zotero sources\n${sources.map(source => `- ${source.title} ${source.link}`).join("\n") || "No Zotero sources"}\n`;
   await saveText(join(shift.dir, "morning.md"), report);
   await save(join(shift.dir, "report.json"), {
     schemaVersion: 1, workspace: workspace.name, agenda: workspace.agenda, mode: config.mode,
     provider, reviewWorktree: review, integratedFiles: changed.split("\n").filter(Boolean),
-    verification: { command: finalCheck.command, code: finalCheck.code, output: redact(finalCheck.output) },
+    verification: { command: finalCheck.command, code: finalCheck.code, newFailures: finalRegressions, output: redact(finalCheck.output) },
     measurements: measured, researchSummary: summary,
     tasks: tasks.map(task => ({ id: task.id, role: task.role, state: task.status, commit: task.commit ?? null, summary: redact((task.output ?? "").slice(-2000)) })),
     sources: sources.map(source => ({ title: source.title, link: source.link, basis: source.basis }))
