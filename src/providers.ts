@@ -1,4 +1,7 @@
-import { command, log, type Shift } from "./runtime.js";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { runOmegaAgent } from "./omega/adapter.js";
+import { command, log, redact, type Shift } from "./runtime.js";
 import type { Provider } from "./settings.js";
 
 export class ProviderError extends Error {
@@ -6,8 +9,14 @@ export class ProviderError extends Error {
 }
 
 export async function providerTask(shift: Shift, provider: Provider, cwd: string, id: string, prompt: string, mode: "read-only" | "edit" = "edit"): Promise<string> {
-  return shift.step(id, async () => {
-    if (provider === "ollama" && (id.endsWith(":lead") || id.endsWith(":lead-retry"))) return shift.agent(id + "-ollama", "Plan bounded work from the supplied repository evidence.", { prompt });
+  const path = join(shift.dir, "workers", id.replace(/[^a-zA-Z0-9_-]/g, "_"), "stdout.log");
+  const saved = await shift.step(id, async () => {
+    await mkdir(join(shift.dir, "workers", id.replace(/[^a-zA-Z0-9_-]/g, "_")), { recursive: true, mode: 0o700 });
+    if (provider === "ollama" && (id.endsWith(":lead") || id.endsWith(":lead-retry"))) {
+      const output = await runOmegaAgent(shift.model, id, "Plan bounded work from the supplied repository evidence.", { prompt }, shift.remaining());
+      await writeFile(path, redact(output), { mode: 0o600 });
+      return path;
+    }
     const args = provider === "codex" ? ["codex", "exec", ...(mode === "read-only" ? ["--sandbox", "read-only"] : ["--full-auto"]), prompt] :
       provider === "claude" ? ["claude", "--print", "--permission-mode", mode === "read-only" ? "plan" : "acceptEdits", prompt] :
       provider === "tirion" || provider === "ollama" ? [
@@ -17,11 +26,13 @@ export async function providerTask(shift: Shift, provider: Provider, cwd: string
       ] : [];
     await log(shift.dir, "provider-started", { provider, id });
     const result = await command(args, cwd, shift.remaining());
-    await log(shift.dir, "provider-finished", { provider, id, code: result.code, output: result.output });
+    await writeFile(path, redact(result.output), { mode: 0o600 });
+    await log(shift.dir, "provider-finished", { provider, id, code: result.code, outputPath: path });
     if (result.code) {
       if (/quota|credit|usage limit|rate limit|insufficient funds/i.test(result.output)) throw new ProviderError("credits", `${provider} usage limit reached`);
       throw new ProviderError("failed", `${provider} task failed. See shift.jsonl`);
     }
-    return result.output;
+    return path;
   });
+  return saved === path ? readFile(path, "utf8") : saved;
 }
