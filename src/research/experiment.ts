@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
-import { stat, writeFile } from "node:fs/promises";
-import { isAbsolute, join } from "node:path";
+import { readFile, stat, writeFile } from "node:fs/promises";
+import { dirname, isAbsolute, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { command, ensureDirectory, localEnv, save, type Shift } from "../runtime.js";
 import { experiment, type Job, type JobResult } from "../job.js";
 
@@ -63,7 +64,8 @@ export async function validateExperiment(spec: ExperimentSpec, allowlist: string
 }
 
 export async function runExperiment(shift: Shift, spec: ExperimentSpec, allowlist: string[][], cwd: string,
-  runJob: (shift: Shift, job: Job, id: string) => Promise<JobResult> = experiment): Promise<{ status: string; smoke: number; measurements: Measurement[] }> {
+  runJob: (shift: Shift, job: Job, id: string) => Promise<JobResult> = experiment,
+  project = "night-shift"): Promise<{ status: string; smoke: number; measurements: Measurement[] }> {
   const errors = await validateExperiment(spec, allowlist);
   if (errors.length) throw new Error(errors.join("; "));
   const dir = join(shift.dir, "experiments", spec.id);
@@ -80,13 +82,17 @@ export async function runExperiment(shift: Shift, spec: ExperimentSpec, allowlis
     const jobId = createHash("sha256").update(`${spec.id}:${variant.name}:${seed}`).digest("hex").slice(0, 16);
     const argv = variant.command.map(arg => arg.replaceAll("{seed}", String(seed)));
     if (!commandAllowed(argv, allowlist) && !commandAllowed(variant.command, allowlist)) throw new Error("Seed command needs approval");
-    const job: Job = { argv, cwd, cpuSeconds: spec.budget.cpuSeconds,
+    const jobDir = join(shift.dir, "experiments", jobId);
+    const wrapper = join(dirname(fileURLToPath(import.meta.url)), "../../tools/ns_run.py");
+    const job: Job = { argv: ["python3", wrapper, "--output-dir", jobDir, "--metric", spec.metric.extract, "--", ...argv], cwd, cpuSeconds: spec.budget.cpuSeconds,
       deadline: Math.min(shift.deadline, Date.now() + spec.budget.wallMinutes * 60000),
-      env: { NIGHT_SHIFT_SEED: String(seed), WANDB_PROJECT: "night-shift", WANDB_RUN_GROUP: shift.dir.split("/").at(-1) ?? "run",
+      env: { NIGHT_SHIFT_SEED: String(seed), NIGHT_SHIFT_METRIC: spec.metric.name,
+        WANDB_PROJECT: project, WANDB_RUN_GROUP: shift.dir.split("/").at(-1) ?? "run", WANDB_DIR: jobDir,
         WANDB_NAME: `${spec.id}-${variant.name}-s${seed}`, WANDB_RUN_ID: jobId, WANDB_RESUME: "allow",
         WANDB_MODE: process.env.WANDB_API_KEY ? "online" : "offline" } };
     const result = await runJob(shift, job, jobId);
-    const value = extractMetric(result.output, spec.metric.extract);
+    const local = await readFile(join(jobDir, "result.json"), "utf8").then(text => JSON.parse(text) as { value?: number }, () => null);
+    const value = local?.value ?? extractMetric(result.output, spec.metric.extract);
     const outputPath = join(shift.dir, "experiments", jobId, "job-result.json");
     measurements.push({ variant: variant.name, seed, value: value ?? null, code: result.code, outputPath });
   }

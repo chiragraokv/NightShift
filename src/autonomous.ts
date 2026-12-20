@@ -120,7 +120,7 @@ export async function autonomous(shift: Shift, config: AutonomousConfig) {
         if (task.plan.kind === "research.experiment") {
           const specPath = join(task.worktree, ".nightshift", "experiment-spec.json");
           const spec = JSON.parse(await readFile(specPath, "utf8")) as ExperimentSpec;
-          const result = await runExperiment(shift, spec, workspace.allowlist ?? [], task.worktree);
+          const result = await runExperiment(shift, spec, workspace.allowlist ?? [], task.worktree, undefined, workspace.name);
           task.measurements = result.measurements;
           task.output += `\nExperiment: ${JSON.stringify(result)}`;
           await events.emit("experiment.finished", { id: spec.id, status: result.status, measurements: result.measurements.length }, task.id, task.id);
