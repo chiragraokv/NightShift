@@ -71,8 +71,9 @@ export async function runExperiment(shift: Shift, spec: ExperimentSpec, allowlis
   const dir = join(shift.dir, "experiments", spec.id);
   await ensureDirectory(dir);
   await save(join(dir, "spec.json"), spec);
-  const smoke = await command(["prlimit", `--cpu=${Math.ceil(spec.smoke.maxSeconds)}:${Math.ceil(spec.smoke.maxSeconds)}`, "--", ...spec.smoke.command], cwd,
-    Math.min(spec.smoke.maxSeconds * 1000, shift.remaining()), localEnv());
+  const smoke = await shift.step(`experiment:${spec.id}:smoke`, () =>
+    command(["prlimit", `--cpu=${Math.ceil(spec.smoke.maxSeconds)}:${Math.ceil(spec.smoke.maxSeconds)}`, "--", ...spec.smoke.command], cwd,
+      Math.min(spec.smoke.maxSeconds * 1000, shift.remaining()), localEnv()));
   await writeFile(join(dir, "smoke.log"), smoke.output, { mode: 0o600 });
   const smokeValue = extractMetric(smoke.output, spec.metric.extract);
   if (smoke.code || smokeValue === undefined) throw new Error("Smoke run failed or metric could not be extracted");

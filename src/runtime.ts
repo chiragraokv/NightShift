@@ -28,7 +28,7 @@ export async function read<T>(path: string): Promise<T | undefined> {
 
 export async function save(path: string, value: unknown) {
   const temp = path + "." + randomUUID();
-  await writeFile(temp, JSON.stringify(value, null, 2), { mode: 0o600 });
+  await writeFile(temp, redact(JSON.stringify(value, null, 2)), { mode: 0o600 });
   await rename(temp, path);
 }
 export async function saveText(path: string, value: string) {
