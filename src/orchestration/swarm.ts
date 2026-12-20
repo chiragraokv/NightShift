@@ -13,6 +13,7 @@ export function ceiling(signals: SwarmSignals): number {
 }
 export type Outcome = "verified" | "failed" | "conflict" | "usage-limit";
 export function nextLimit(current: number, cap: number, outcomes: Outcome[]): number {
+  if (cap <= 0) return 0;
   if (outcomes.includes("usage-limit")) return Math.max(1, Math.min(cap, Math.ceil(current / 2)));
   const recent = outcomes.slice(-6);
   const conflicts = recent.filter(value => value === "conflict").length;

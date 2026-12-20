@@ -45,6 +45,7 @@ export class Shift {
     if (ms <= 0) throw new Error("Shift deadline reached");
     return ms;
   }
+  now() { return this.journal.now(); }
   async step<T extends JsonValue>(id: string, work: () => Promise<T>): Promise<T> {
     this.remaining();
     this.journal.onReplay((key, replayed) => { void log(this.dir, replayed ? "replayed" : "started", key); });
