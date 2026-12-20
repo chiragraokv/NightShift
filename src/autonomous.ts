@@ -2,7 +2,8 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { availableParallelism, freemem } from "node:os";
 import { checkout, git } from "./edit.js";
-import { command, log, redact, save, saveText, type Shift } from "./runtime.js";
+import { command, log, read, redact, save, saveText, type Shift } from "./runtime.js";
+import { census, type Census } from "./orchestration/census.js";
 import { EventWriter, type RunState } from "./orchestration/events.js";
 import { parsePlan, plannerInstructions } from "./orchestration/planner.js";
 import { needsHumanReview, parseReview, type Review } from "./orchestration/review.js";
@@ -19,15 +20,6 @@ import type { Workspace } from "./workspaces.js";
 export type AutonomousConfig = { workspace: Workspace; provider: Provider; mode: "dev" | "research" | "auto"; hours: number; concurrency: number; model: string; zoteroLibrary?: string; revision: string };
 
 type Task = { id: string; role: string; description: string; worktree: string; status: string; plan: BoardTask; output?: string; commit?: string; measurements?: Measurement[]; review?: Review | "unavailable" };
-
-async function repoEvidence(repo: string) {
-  const files = (await git(repo, ["ls-files"])).split("\n").filter(Boolean);
-  const readme = files.find(file => /^readme\.md$/i.test(file));
-  const content = readme ? (await readFile(join(repo, readme), "utf8")).slice(0, 6000) : "";
-  const tests = files.filter(file => /(^|\/)(test|tests|specs)\//i.test(file)).slice(0, 40);
-  const experiments = files.filter(file => /experiment|eval|benchmark|train|play/i.test(file)).slice(0, 40);
-  return { files: files.slice(0, 250), readme: content, tests, experiments };
-}
 
 async function projectCheck(repo: string, shift: Shift, allowed: string[][]) {
   const argv = allowed.find(command => command.join(" ") === "npm run test" ||
@@ -51,9 +43,15 @@ export async function autonomous(shift: Shift, config: AutonomousConfig) {
     if (branch !== reviewBranch) await git(review, ["switch", "-c", reviewBranch]);
     return reviewBranch;
   });
-  const evidence = await shift.step("discovery", () => repoEvidence(review));
+  const censusPath = await shift.step("init:census", async () => {
+    const path = join(shift.dir, "census.json");
+    await save(path, await census(review));
+    return path;
+  });
+  const evidence = await read<Census>(censusPath);
+  if (!evidence) throw new Error("Repository census missing");
   const sourceStatus = await shift.step("source-status", () => git(workspace.repo, ["status", "--porcelain"]));
-  const baseline = await shift.step("baseline-tests", () => projectCheck(review, shift, workspace.allowlist ?? []));
+  const baseline = await shift.step("init:baseline-tests", () => projectCheck(review, shift, workspace.allowlist ?? []));
   const key = await zoteroKey();
   const sources = config.zoteroLibrary && key && config.mode !== "dev"
     ? await shift.step("literature-search", async () => searchPapers(config.zoteroLibrary!, workspace.agenda!, key).catch(error => {
