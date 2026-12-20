@@ -23,7 +23,9 @@ export async function detectProviders(): Promise<Detection[]> {
     }
     const models = await command(["ollama", "list"], process.cwd(), 5000).catch(() => null);
     const names = models?.code === 0 ? models.output.trim().split("\n").slice(1).map(line => line.split(/\s+/)[0]).filter(Boolean) : [];
-    return { provider, available: names.length > 0, detail: names.join(", ") || "no local model", models: names };
+    const tirion = await command(["tirion", "providers", "list"], process.cwd(), 5000).catch(() => null);
+    const ready = names.length > 0 && tirion?.code === 0 && /ollama\s+\+ ok/.test(tirion.output);
+    return { provider, available: ready, detail: ready ? names.join(", ") : "Ollama model and Tirion Ollama provider required", models: names };
   }));
 }
 
