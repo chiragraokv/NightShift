@@ -2,17 +2,59 @@
 
 Night Shift is a terminal app for overnight repository maintenance and research experiments. Install it in its own folder, then point it at a local checkout of the project you want to work on. Omega runs the agents and saves completed steps. Tirion writes proposed changes in a separate Git worktree. A human reviews and merges any pull request.
 
+## Saved workspace shifts (2.2)
+
+Install with Node 24, Git, and util-linux (`flock` and `prlimit`):
+
+```sh
+npm ci
+npm install -g .
+night-shift setup
+night-shift workspace add /absolute/path/to/repo "Investigate the project and improve its tests"
+night-shift approve-command repo -- npm run test
+night-shift start repo --mode auto --hours 7
+```
+
+The first setup detects installed Codex, Claude Code, Tirion, and Ollama providers. Workspace paths and agendas persist under `~/.nightshift/`. A shift starts in the background and writes its review worktree under `~/.nightshift/runs/<run-id>/worktree`. The source checkout is monitored for accidental edits. Approve verification and experiment commands per workspace before agents can run them. The terminal dashboard can discover common test commands and ask for approval once.
+
+```sh
+night-shift status --json
+night-shift logs RUN_ID --json
+night-shift review RUN_ID --json
+night-shift review RUN_ID --json --task TASK_ID
+night-shift resume /absolute/path/to/run --provider codex
+```
+
+`review --json` returns the structured report; `--task` includes a worker commit diff. `state.json`, `events.jsonl`, `heartbeat.json`, `report.json`, and `morning.md` are local UI inputs. A stale heartbeat appears as `stale` in status. Provider usage limits can leave a shift in `degraded` state; choose another available provider and resume the same run. See [the implementation audit](docs/gap-analysis.md) for plan items still open.
+
 ## Start here
 
 Use Linux with Node 24, Git, and util-linux (`flock` and `prlimit`). The default model is `ollama:qwen2.5:3b`. Make sure Ollama is running and `ollama list` includes that model, or set `OMEGA_MODEL` to a configured Omega model before starting the menu. Install and authenticate Tirion if you want the app to edit code. Research mode also needs Python.
 
-Run these commands from the Night Shift checkout:
+Install the terminal app from the Night Shift checkout:
 
 ```sh
 npm ci
-npm run build
-npm start
+npm install -g .
+night-shift
 ```
+
+Add a trusted local checkout from the dashboard or run `night-shift workspace add /path/to/repo "Your agenda"`. Run `night-shift workspace list` to see saved checkouts. The app stores dashboard runs and workspace records under `~/.nightshift/`. Set `NIGHT_SHIFT_HOME` to use another directory.
+
+Night Shift now offers a saved workspace shift. On first launch, choose an available Codex, Claude Code, Tirion, or Ollama provider and optionally enter a Zotero API key. Add a repository and agenda in the dashboard. Select that workspace and press Enter to start a background Auto shift with the saved settings. Use `night-shift settings` to update global defaults, or change mode, provider, duration, and concurrency from the workspace screen. The app stores reports under `~/.nightshift/runs/` and keeps the review checkout in each run directory.
+
+```sh
+night-shift providers
+night-shift workspace add /path/to/repo "Investigate reward hacking"
+night-shift start repo-name --mode research --hours 2
+night-shift status
+night-shift review
+night-shift logs
+```
+
+If a provider reaches its usage limit, select an available provider and continue the same run with `night-shift resume RUN_DIRECTORY --provider codex`. Existing JSON config shifts remain available through `night-shift start --config FILE`.
+
+Run `night-shift start` to open the setup prompts for a one-off shift.
 
 To try Research without a Zotero account or another repo, run the bundled example instead of opening the menu:
 
