@@ -45,6 +45,10 @@ test("workspace shift integrates a fake worker commit and leaves source checkout
     assert.equal(await readFile(join(run, "worktree", "worker.txt"), "utf8"), "verified change\n");
     const state = JSON.parse(await readFile(join(run, "state.json"), "utf8")) as { phase: string };
     assert.equal(state.phase, "finished");
+    const heartbeat = JSON.parse(await readFile(join(run, "heartbeat.json"), "utf8")) as { pid: number; at: number };
+    assert.ok(heartbeat.pid > 0 && heartbeat.at > 0);
+    const statuses = JSON.parse((await exec(process.execPath, [cli, "status", "--json"], { env })).stdout) as Array<{ status: string }>;
+    assert.equal(statuses[0].status, "complete");
     const structured = JSON.parse((await exec(process.execPath, [cli, "review", "--json"], { env })).stdout) as { integratedFiles: string[]; tasks: Array<{ id: string }> };
     assert.deepEqual(structured.integratedFiles, ["worker.txt"]);
     const taskReview = JSON.parse((await exec(process.execPath, [cli, "review", "--json", "--task", structured.tasks[0].id], { env })).stdout) as { diff: string };

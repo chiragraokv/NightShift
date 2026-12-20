@@ -2,6 +2,31 @@
 
 Night Shift is a terminal app for overnight repository maintenance and research experiments. Install it in its own folder, then point it at a local checkout of the project you want to work on. Omega runs the agents and saves completed steps. Tirion writes proposed changes in a separate Git worktree. A human reviews and merges any pull request.
 
+## Saved workspace shifts (2.2)
+
+Install with Node 24, Git, and util-linux (`flock` and `prlimit`):
+
+```sh
+npm ci
+npm install -g .
+night-shift setup
+night-shift workspace add /absolute/path/to/repo "Investigate the project and improve its tests"
+night-shift approve-command repo -- npm run test
+night-shift start repo --mode auto --hours 7
+```
+
+The first setup detects installed Codex, Claude Code, Tirion, and Ollama providers. Workspace paths and agendas persist under `~/.nightshift/`. A shift starts in the background and writes its review worktree under `~/.nightshift/runs/<run-id>/worktree`. The source checkout is monitored for accidental edits. Approve verification and experiment commands per workspace before agents can run them. The terminal dashboard can discover common test commands and ask for approval once.
+
+```sh
+night-shift status --json
+night-shift logs RUN_ID --json
+night-shift review RUN_ID --json
+night-shift review RUN_ID --json --task TASK_ID
+night-shift resume /absolute/path/to/run --provider codex
+```
+
+`review --json` returns the structured report; `--task` includes a worker commit diff. `state.json`, `events.jsonl`, `heartbeat.json`, `report.json`, and `morning.md` are local UI inputs. A stale heartbeat appears as `stale` in status. Provider usage limits can leave a shift in `degraded` state; choose another available provider and resume the same run. See [the implementation audit](docs/gap-analysis.md) for plan items still open.
+
 ## Start here
 
 Use Linux with Node 24, Git, and util-linux (`flock` and `prlimit`). The default model is `ollama:qwen2.5:3b`. Make sure Ollama is running and `ollama list` includes that model, or set `OMEGA_MODEL` to a configured Omega model before starting the menu. Install and authenticate Tirion if you want the app to edit code. Research mode also needs Python.

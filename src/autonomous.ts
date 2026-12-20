@@ -61,6 +61,7 @@ export async function autonomous(shift: Shift, config: AutonomousConfig) {
   const allTasks: Task[] = [];
   let board: BoardTask[] = [];
   let lead = "";
+  let degraded = false;
   let limit = Math.min(2, config.concurrency);
   let outcomes: Outcome[] = [];
   const reserveMs = config.hours < 0.5 ? config.hours * 3_600_000 * 0.15 :
@@ -70,15 +71,33 @@ export async function autonomous(shift: Shift, config: AutonomousConfig) {
     if (shift.deadline - now <= reserveMs) break;
     const roundBase = await git(review, ["rev-parse", "HEAD"]);
     const planningPrompt = `You are the lead agent. ${plannerInstructions} Agenda: ${workspace.agenda}. Mode: ${config.mode}. Previous tasks: ${JSON.stringify(board.map(item => ({ id: item.id, state: item.state, title: item.title }))).slice(0, 5000)}. Repository evidence: ${JSON.stringify(evidence).slice(0, 14000)}. Literature: ${JSON.stringify(sources).slice(0, 5000)}. Approved verification commands: ${JSON.stringify(workspace.allowlist ?? [])}. Limit concurrent tasks to ${config.concurrency}. Do not alter the source checkout.`;
-    lead = await providerTask(shift, provider, review, `tick:${tick}:lead`, planningPrompt, "read-only");
     let plan;
-    try { plan = parsePlan(lead, shift.dir, tick, board, workspace.allowlist ?? []); }
-    catch (error) {
-      const retry = await providerTask(shift, provider, review, `tick:${tick}:lead-retry`, `${planningPrompt}\nYour prior response failed validation: ${String(error)}. Return corrected JSON only.`, "read-only");
-      try { plan = parsePlan(retry, shift.dir, tick, board, workspace.allowlist ?? []); }
-      catch (retryError) {
-        await events.emit("planner.skipped", { error: String(retryError) });
-        plan = { add: [] as BoardTask[], update: [], cancel: [], notes: "Planner output invalid", reportHints: [] };
+    if (!degraded) {
+      try { lead = await providerTask(shift, provider, review, `tick:${tick}:lead`, planningPrompt, "read-only"); }
+      catch (error) {
+        if (!(error instanceof ProviderError && error.kind === "credits")) throw error;
+        degraded = true;
+        await events.emit("provider.error", { provider, kind: "credits", stage: "planner" });
+      }
+    }
+    if (degraded) {
+      plan = { add: [] as BoardTask[], update: [], cancel: [], notes: "Planner provider unavailable; draining queued tasks", reportHints: [] };
+    } else {
+      try { plan = parsePlan(lead, shift.dir, tick, board, workspace.allowlist ?? []); }
+      catch (error) {
+        let retry = "";
+        try { retry = await providerTask(shift, provider, review, `tick:${tick}:lead-retry`, `${planningPrompt}\nYour prior response failed validation: ${String(error)}. Return corrected JSON only.`, "read-only"); }
+        catch (retryError) {
+          if (!(retryError instanceof ProviderError && retryError.kind === "credits")) throw retryError;
+          degraded = true;
+          await events.emit("provider.error", { provider, kind: "credits", stage: "planner-retry" });
+        }
+        try { plan = retry ? parsePlan(retry, shift.dir, tick, board, workspace.allowlist ?? []) :
+          { add: [] as BoardTask[], update: [], cancel: [], notes: "Planner provider unavailable; draining queued tasks", reportHints: [] }; }
+        catch (retryError) {
+          await events.emit("planner.skipped", { error: String(retryError) });
+          plan = { add: [] as BoardTask[], update: [], cancel: [], notes: "Planner output invalid", reportHints: [] };
+        }
       }
     }
     board = applyDelta(board, plan);
@@ -179,7 +198,7 @@ export async function autonomous(shift: Shift, config: AutonomousConfig) {
     }
     outcomes = tasks.map(task => task.status === "integrated" ? "verified" : task.status === "credits" ? "usage-limit" : task.status === "conflict" ? "conflict" : "failed");
     await save(join(shift.dir, "tasks.json"), board);
-    if (!tasks.some(task => task.status === "integrated")) break;
+    if (degraded || !tasks.some(task => task.status === "integrated")) break;
   }
   const tasks = allTasks;
   const finalCheck = await projectCheck(review, shift, workspace.allowlist ?? []);
@@ -204,10 +223,10 @@ export async function autonomous(shift: Shift, config: AutonomousConfig) {
   const report = renderReport(structured);
   await saveText(join(shift.dir, "morning.md"), report);
   await save(join(shift.dir, "report.json"), structured);
-  state.phase = "finished";
+  state.phase = degraded ? "degraded" : "finished";
   state.tasks = tasks.map(task => ({ id: task.id, role: task.role, state: task.status, commit: task.commit }));
   state.updatedAt = new Date().toISOString();
   await events.state(state);
-  await events.emit("run.finished", { integrated: tasks.filter(task => task.status === "integrated").length });
+  await events.emit("run.finished", { integrated: tasks.filter(task => task.status === "integrated").length, degraded });
   return report;
 }

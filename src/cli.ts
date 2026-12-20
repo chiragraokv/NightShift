@@ -173,6 +173,10 @@ async function execute(dir: string) {
   }
   await log(dir, "worker", { pid: process.pid, mode: config.mode });
   const shift = new Shift(dir, config.model, deadline);
+  const heartbeat = () => save(join(dir, "heartbeat.json"), { pid: process.pid, at: Date.now() });
+  await heartbeat();
+  const pulse = setInterval(() => { void heartbeat().catch(() => undefined); }, 5000);
+  pulse.unref();
   try {
     const report = isAutonomous(config) ? await autonomous(shift, config) : config.mode === "dev" ? await dev(shift, config) : await research(shift, config);
     await saveText(join(dir, "morning.md"), report);
@@ -183,7 +187,7 @@ async function execute(dir: string) {
     await log(dir, "interrupted-or-failed", String(error));
     await saveText(join(dir, "incomplete.md"), `# Incomplete shift\n\n${String(error)}\n\nSee shift.jsonl and omega.json.\n`);
     throw error;
-  }
+  } finally { clearInterval(pulse); }
 }
 
 function runLocked(dir: string) {
@@ -288,9 +292,11 @@ async function main() {
       for (const dir of await runs()) {
         const report = await readFile(join(dir, "morning.md"), "utf8").then(() => "complete", async () =>
           readFile(join(dir, "incomplete.md"), "utf8").then(() => "interrupted", () => "running"));
+        const heartbeat = await read<{ pid: number; at: number }>(join(dir, "heartbeat.json"));
+        const health = report === "running" && heartbeat && Date.now() - heartbeat.at > 15000 ? "stale" : report;
         const state = await read<Record<string, unknown>>(join(dir, "state.json"));
-        records.push({ dir, status: report, state: state ?? null });
-        if (!json) console.log(`${dir}\t${report}`);
+        records.push({ dir, status: health, state: state ?? null, heartbeat: heartbeat ?? null });
+        if (!json) console.log(`${dir}\t${health}`);
       }
       if (json) console.log(JSON.stringify(records));
       return;
