@@ -31,6 +31,11 @@ export async function save(path: string, value: unknown) {
   await writeFile(temp, JSON.stringify(value, null, 2), { mode: 0o600 });
   await rename(temp, path);
 }
+export async function saveText(path: string, value: string) {
+  const temp = path + "." + randomUUID();
+  await writeFile(temp, redact(value), { mode: 0o600 });
+  await rename(temp, path);
+}
 
 export async function log(dir: string, event: string, detail: JsonValue) {
   await appendFile(join(dir, "shift.jsonl"), redact(JSON.stringify({ at: new Date().toISOString(), event, detail })) + "\n", { mode: 0o600 });
