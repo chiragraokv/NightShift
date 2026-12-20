@@ -1,7 +1,8 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { checkout, git } from "./edit.js";
-import { command, log, type Shift } from "./runtime.js";
+import { command, log, redact, type Shift } from "./runtime.js";
+import { EventWriter, type RunState } from "./orchestration/events.js";
 import { providerTask, ProviderError } from "./providers.js";
 import { searchPapers } from "./services.js";
 import { zoteroKey, type Provider } from "./settings.js";
@@ -35,6 +36,10 @@ function roles(mode: AutonomousConfig["mode"]) {
 
 export async function autonomous(shift: Shift, config: AutonomousConfig) {
   const { workspace, provider } = config;
+  const events = await EventWriter.open(shift.dir);
+  const state: RunState = { schemaVersion: 1, run: shift.dir, phase: "planning", workspace: workspace.name, provider, limit: config.concurrency, ceiling: config.concurrency, tasks: [], updatedAt: new Date().toISOString() };
+  await events.state(state);
+  await events.emit("run.started", { workspace: workspace.name, mode: config.mode });
   const review = await checkout(shift, { repo: workspace.repo, revision: config.revision });
   const evidence = await shift.step("discovery", () => repoEvidence(review));
   const key = await zoteroKey();
@@ -44,9 +49,14 @@ export async function autonomous(shift: Shift, config: AutonomousConfig) {
     }).then(items => items.map(item => ({ ...item })))) as Array<{ title: string; link: string; text: string; basis: string }> : [];
   const planningPrompt = `You are the lead agent. Choose small independent tasks that advance this agenda: ${workspace.agenda}. Mode: ${config.mode}. Repository evidence: ${JSON.stringify(evidence).slice(0, 14000)}. Literature: ${JSON.stringify(sources).slice(0, 5000)}. Give concrete acceptance criteria. Limit tasks to ${config.concurrency} independent workers. Report any missing inputs. Do not alter the source checkout.`;
   const lead = await providerTask(shift, provider, review, "lead", planningPrompt);
+  await events.emit("planner.plan", { plan: redact(lead.slice(0, 2000)) });
   const assignments = roles(config.mode).slice(0, config.concurrency);
   await mkdir(join(shift.dir, "agents"), { recursive: true, mode: 0o700 });
   const tasks: Task[] = assignments.map((role, index) => ({ id: `${role}-${index + 1}`, role, description: `${workspace.agenda}\nLead plan:\n${lead}`, worktree: join(shift.dir, "agents", `${role}-${index + 1}`, "worktree"), status: "pending" }));
+  state.phase = "working";
+  state.tasks = tasks.map(task => ({ id: task.id, role: task.role, state: task.status }));
+  state.updatedAt = new Date().toISOString();
+  await events.state(state);
   await Promise.all(tasks.map(async task => {
     await shift.step(`worktree-${task.id}`, async () => {
       await mkdir(join(shift.dir, "agents", task.id), { recursive: true, mode: 0o700 });
@@ -73,8 +83,12 @@ export async function autonomous(shift: Shift, config: AutonomousConfig) {
       task.status = error instanceof ProviderError && error.kind === "credits" ? "credits" : "failed";
       task.output = String(error);
     }
-    await writeFile(join(shift.dir, "agents", task.id, "agent.log"), task.output ?? "", { mode: 0o600 });
+    await writeFile(join(shift.dir, "agents", task.id, "agent.log"), redact(task.output ?? ""), { mode: 0o600 });
     await log(shift.dir, "worker-result", { id: task.id, status: task.status, commit: task.commit ?? "" });
+    await events.emit("task.state", { state: task.status, commit: task.commit ?? "" }, task.id, task.id);
+    state.tasks = tasks.map(item => ({ id: item.id, role: item.role, state: item.status, commit: item.commit }));
+    state.updatedAt = new Date().toISOString();
+    await events.state(state);
   }));
   if (tasks.some(task => task.status === "credits")) throw new ProviderError("credits", `${provider} usage limit reached. Run night-shift resume ${shift.dir} --provider NAME`);
   for (const task of tasks.filter(task => task.commit && task.status === "completed")) {
@@ -87,11 +101,17 @@ export async function autonomous(shift: Shift, config: AutonomousConfig) {
       return "integrated";
     });
     await log(shift.dir, "integration", { id: task.id, status: task.status });
+    await events.emit("integrate.result", { state: task.status }, task.id, task.id);
   }
   const finalCheck = await projectCheck(review, shift);
   await log(shift.dir, "review-verification", finalCheck);
   const changed = await git(review, ["diff", "--name-only", config.revision, "HEAD"]);
   const report = `# Night Shift morning report\n\nWorkspace: ${workspace.name}\nAgenda: ${workspace.agenda}\nMode: ${config.mode}\nProvider: ${provider}\nReview worktree: ${review}\n\n## Lead plan\n${lead}\n\n## Workers\n${tasks.map(task => `### ${task.role}\nStatus: ${task.status}\nCommit: ${task.commit ?? "none"}\n${task.output ?? ""}`).join("\n\n")}\n\n## Integrated files\n${changed || "No changes integrated"}\n\n## Review verification\n${finalCheck.command} exited ${finalCheck.code}\n${finalCheck.output}\n\n## Zotero sources\n${sources.map(source => `- ${source.title} ${source.link}`).join("\n") || "No Zotero sources"}\n`;
-  await writeFile(join(shift.dir, "morning.md"), report, { mode: 0o600 });
+  await writeFile(join(shift.dir, "morning.md"), redact(report), { mode: 0o600 });
+  state.phase = "finished";
+  state.tasks = tasks.map(task => ({ id: task.id, role: task.role, state: task.status, commit: task.commit }));
+  state.updatedAt = new Date().toISOString();
+  await events.state(state);
+  await events.emit("run.finished", { integrated: tasks.filter(task => task.status === "integrated").length });
   return report;
 }
