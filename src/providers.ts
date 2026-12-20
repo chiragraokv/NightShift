@@ -4,6 +4,14 @@ import { runOmegaAgent } from "./omega/adapter.js";
 import { command, log, redact, type Shift } from "./runtime.js";
 import type { Provider } from "./settings.js";
 
+export function providerEnv(provider: Provider): NodeJS.ProcessEnv {
+  const keys = ["PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TERM", "TMPDIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME",
+    "CODEX_HOME", "CLAUDE_CONFIG_DIR", "OLLAMA_HOST", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"];
+  if (provider === "codex") keys.push("OPENAI_API_KEY");
+  if (provider === "claude") keys.push("ANTHROPIC_API_KEY");
+  return Object.fromEntries(keys.flatMap(key => process.env[key] ? [[key, process.env[key]]] : []));
+}
+
 export class ProviderError extends Error {
   constructor(readonly kind: "credits" | "failed", message: string) { super(message); }
 }
@@ -25,7 +33,7 @@ export async function providerTask(shift: Shift, provider: Provider, cwd: string
         "--access", "workspace", "--shell-sandbox", "required", "--prompt-permission-mode", "fail-on-ask", "--prompt", prompt
       ] : [];
     await log(shift.dir, "provider-started", { provider, id });
-    const result = await command(args, cwd, shift.remaining());
+    const result = await command(args, cwd, shift.remaining(), providerEnv(provider));
     await writeFile(path, redact(result.output), { mode: 0o600 });
     await log(shift.dir, "provider-finished", { provider, id, code: result.code, outputPath: path });
     if (result.code) {
