@@ -1,7 +1,7 @@
 import { chmod, readFile, writeFile } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import { join } from "node:path";
-import { command, ensureDirectory, read, save } from "./runtime.js";
+import { command, ensureDirectory, read, save, registerSecret } from "./runtime.js";
 import { stateDirectory } from "./workspaces.js";
 
 export type Provider = "codex" | "claude" | "tirion" | "ollama";
@@ -38,6 +38,7 @@ export async function saveSettings(settings: Settings) {
 }
 
 export async function saveZoteroKey(key: string): Promise<string> {
+  registerSecret(key);
   const response = await fetch("https://api.zotero.org/keys/current", {
     headers: { "Zotero-API-Key": key, "Zotero-API-Version": "3" },
     signal: AbortSignal.timeout(15000)
@@ -60,10 +61,14 @@ export async function saveZoteroKey(key: string): Promise<string> {
   return `users/${info.userID}`;
 }
 export async function zoteroKey(): Promise<string | undefined> {
-  if (process.env.ZOTERO_API_KEY) return process.env.ZOTERO_API_KEY;
+  if (process.env.ZOTERO_API_KEY) { registerSecret(process.env.ZOTERO_API_KEY); return process.env.ZOTERO_API_KEY; }
   const secret = await command(["secret-tool", "lookup", "app", "night-shift", "credential", "zotero"], process.cwd(), 5000).catch(() => null);
-  if (secret?.code === 0 && secret.output.trim()) return secret.output.trim();
+  if (secret?.code === 0 && secret.output.trim()) { registerSecret(secret.output.trim()); return secret.output.trim(); }
   const path = join(stateDirectory(), "credentials.json");
-  try { return (JSON.parse(await readFile(path, "utf8")) as { zoteroApiKey?: string }).zoteroApiKey; }
+  try {
+    const key = (JSON.parse(await readFile(path, "utf8")) as { zoteroApiKey?: string }).zoteroApiKey;
+    if (key) registerSecret(key);
+    return key;
+  }
   catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return; throw error; }
 }

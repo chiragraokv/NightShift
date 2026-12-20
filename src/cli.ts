@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
 import { spawn } from "node:child_process";
-import { ensureDirectory, log, read, save, Shift } from "./runtime.js";
+import { ensureDirectory, log, read, save, redact, Shift } from "./runtime.js";
 import { git } from "./edit.js";
 import { supervise } from "./job.js";
 import { dev, research, type Config } from "./workflows.js";
@@ -155,12 +155,12 @@ async function execute(dir: string) {
   const shift = new Shift(dir, config.model, deadline);
   try {
     const report = isAutonomous(config) ? await autonomous(shift, config) : config.mode === "dev" ? await dev(shift, config) : await research(shift, config);
-    await writeFile(join(dir, "morning.md"), report, { mode: 0o600 });
+    await writeFile(join(dir, "morning.md"), redact(report), { mode: 0o600 });
     await log(dir, "report-written", "morning.md");
     console.log(join(dir, "morning.md"));
   } catch (error) {
     await log(dir, "interrupted-or-failed", String(error));
-    await writeFile(join(dir, "incomplete.md"), `# Incomplete shift\n\n${String(error)}\n\nSee shift.jsonl and omega.json.\n`, { mode: 0o600 });
+    await writeFile(join(dir, "incomplete.md"), redact(`# Incomplete shift\n\n${String(error)}\n\nSee shift.jsonl and omega.json.\n`), { mode: 0o600 });
     throw error;
   }
 }
