@@ -1,0 +1,97 @@
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { checkout, git } from "./edit.js";
+import { command, log, type Shift } from "./runtime.js";
+import { providerTask, ProviderError } from "./providers.js";
+import { searchPapers } from "./services.js";
+import { zoteroKey, type Provider } from "./settings.js";
+import type { Workspace } from "./workspaces.js";
+
+export type AutonomousConfig = { workspace: Workspace; provider: Provider; mode: "dev" | "research" | "auto"; hours: number; concurrency: number; model: string; zoteroLibrary?: string; revision: string };
+
+type Task = { id: string; role: string; description: string; worktree: string; status: string; output?: string; commit?: string };
+
+async function repoEvidence(repo: string) {
+  const files = (await git(repo, ["ls-files"])).split("\n").filter(Boolean);
+  const readme = files.find(file => /^readme\.md$/i.test(file));
+  const content = readme ? (await readFile(join(repo, readme), "utf8")).slice(0, 6000) : "";
+  const tests = files.filter(file => /(^|\/)(test|tests|specs)\//i.test(file)).slice(0, 40);
+  const experiments = files.filter(file => /experiment|eval|benchmark|train|play/i.test(file)).slice(0, 40);
+  return { files: files.slice(0, 250), readme: content, tests, experiments };
+}
+
+async function projectCheck(repo: string, shift: Shift) {
+  const manifest = await readFile(join(repo, "package.json"), "utf8").then(JSON.parse, () => null) as { scripts?: Record<string, string> } | null;
+  if (!manifest?.scripts?.test) return { command: "none discovered", code: 0, output: "No package test script found" };
+  const result = await command(["npm", "test"], repo, Math.min(120000, shift.remaining()));
+  return { command: "npm test", code: result.code, output: result.output.slice(-2000) };
+}
+
+function roles(mode: AutonomousConfig["mode"]) {
+  if (mode === "research") return ["experiment", "analysis", "literature"];
+  if (mode === "dev") return ["implementation", "tests", "documentation"];
+  return ["implementation", "experiment", "tests"];
+}
+
+export async function autonomous(shift: Shift, config: AutonomousConfig) {
+  const { workspace, provider } = config;
+  const review = await checkout(shift, { repo: workspace.repo, revision: config.revision });
+  const evidence = await shift.step("discovery", () => repoEvidence(review));
+  const key = await zoteroKey();
+  const sources = config.zoteroLibrary && key && config.mode !== "dev"
+    ? await shift.step("literature-search", async () => searchPapers(config.zoteroLibrary!, workspace.agenda!, key).catch(error => {
+      return [{ title: "Zotero unavailable", link: "", text: String(error), basis: "error" }];
+    }).then(items => items.map(item => ({ ...item })))) as Array<{ title: string; link: string; text: string; basis: string }> : [];
+  const planningPrompt = `You are the lead agent. Choose small independent tasks that advance this agenda: ${workspace.agenda}. Mode: ${config.mode}. Repository evidence: ${JSON.stringify(evidence).slice(0, 14000)}. Literature: ${JSON.stringify(sources).slice(0, 5000)}. Give concrete acceptance criteria. Limit tasks to ${config.concurrency} independent workers. Report any missing inputs. Do not alter the source checkout.`;
+  const lead = await providerTask(shift, provider, review, "lead", planningPrompt);
+  const assignments = roles(config.mode).slice(0, config.concurrency);
+  await mkdir(join(shift.dir, "agents"), { recursive: true, mode: 0o700 });
+  const tasks: Task[] = assignments.map((role, index) => ({ id: `${role}-${index + 1}`, role, description: `${workspace.agenda}\nLead plan:\n${lead}`, worktree: join(shift.dir, "agents", `${role}-${index + 1}`, "worktree"), status: "pending" }));
+  await Promise.all(tasks.map(async task => {
+    await shift.step(`worktree-${task.id}`, async () => {
+      await mkdir(join(shift.dir, "agents", task.id), { recursive: true, mode: 0o700 });
+      const existing = await command(["git", "rev-parse", "--is-inside-work-tree"], task.worktree, 5000).catch(() => null);
+      if (!existing || existing.code) await git(workspace.repo, ["worktree", "add", "--detach", task.worktree, config.revision]);
+      return task.worktree;
+    });
+    const prompt = `You are a ${task.role} worker. Work only in this isolated checkout. Agenda: ${workspace.agenda}. Lead plan: ${lead}. Research mode may inspect available scripts and run bounded experiments. Record commands and measurements in your response. Make bounded changes where appropriate. Do not commit, push, or edit the source checkout. Finish with what you verified and what remains uncertain.`;
+    try {
+      task.output = await providerTask(shift, provider, task.worktree, `task-${task.id}`, prompt);
+      const finalized = await shift.step(`finalize-${task.id}`, async () => {
+        const check = await projectCheck(task.worktree, shift);
+        if (check.code) throw new Error(`Verification failed for ${task.id}: ${check.output}`);
+        await git(task.worktree, ["add", "-A"]);
+        const changed = await git(task.worktree, ["diff", "--cached", "--quiet"]).then(() => false, () => true);
+        if (changed) await git(task.worktree, ["-c", "user.name=Night Shift", "-c", "user.email=night-shift@users.noreply.github.com", "commit", "-m", `Night Shift ${task.role}`]);
+        const head = await git(task.worktree, ["rev-parse", "HEAD"]);
+        return { check, commit: head === config.revision ? "" : head };
+      });
+      task.output += `\nVerification: ${finalized.check.command} exited ${finalized.check.code}\n${finalized.check.output}`;
+      task.commit = finalized.commit || undefined;
+      task.status = "completed";
+    } catch (error) {
+      task.status = error instanceof ProviderError && error.kind === "credits" ? "credits" : "failed";
+      task.output = String(error);
+    }
+    await writeFile(join(shift.dir, "agents", task.id, "agent.log"), task.output ?? "", { mode: 0o600 });
+    await log(shift.dir, "worker-result", { id: task.id, status: task.status, commit: task.commit ?? "" });
+  }));
+  if (tasks.some(task => task.status === "credits")) throw new ProviderError("credits", `${provider} usage limit reached. Run night-shift resume ${shift.dir} --provider NAME`);
+  for (const task of tasks.filter(task => task.commit && task.status === "completed")) {
+    task.status = await shift.step(`integrate-${task.id}`, async () => {
+      const result = await command(["git", "-c", "user.name=Night Shift", "-c", "user.email=night-shift@users.noreply.github.com", "cherry-pick", task.commit!], review, Math.min(60000, shift.remaining()));
+      if (result.code) {
+        await command(["git", "cherry-pick", "--abort"], review, 10000);
+        return "conflict";
+      }
+      return "integrated";
+    });
+    await log(shift.dir, "integration", { id: task.id, status: task.status });
+  }
+  const finalCheck = await projectCheck(review, shift);
+  await log(shift.dir, "review-verification", finalCheck);
+  const changed = await git(review, ["diff", "--name-only", config.revision, "HEAD"]);
+  const report = `# Night Shift morning report\n\nWorkspace: ${workspace.name}\nAgenda: ${workspace.agenda}\nMode: ${config.mode}\nProvider: ${provider}\nReview worktree: ${review}\n\n## Lead plan\n${lead}\n\n## Workers\n${tasks.map(task => `### ${task.role}\nStatus: ${task.status}\nCommit: ${task.commit ?? "none"}\n${task.output ?? ""}`).join("\n\n")}\n\n## Integrated files\n${changed || "No changes integrated"}\n\n## Review verification\n${finalCheck.command} exited ${finalCheck.code}\n${finalCheck.output}\n\n## Zotero sources\n${sources.map(source => `- ${source.title} ${source.link}`).join("\n") || "No Zotero sources"}\n`;
+  await writeFile(join(shift.dir, "morning.md"), report, { mode: 0o600 });
+  return report;
+}

@@ -14,7 +14,20 @@ npm install -g .
 night-shift
 ```
 
-Add a trusted local checkout from the dashboard or run `night-shift workspace add /path/to/repo`. Run `night-shift workspace list` to see saved checkouts. Select a workspace in the dashboard to open the Dev or Research setup with its repo prefilled. The app stores dashboard runs and workspace records under `~/.nightshift/`. Set `NIGHT_SHIFT_HOME` to use another directory.
+Add a trusted local checkout from the dashboard or run `night-shift workspace add /path/to/repo "Your agenda"`. Run `night-shift workspace list` to see saved checkouts. The app stores dashboard runs and workspace records under `~/.nightshift/`. Set `NIGHT_SHIFT_HOME` to use another directory.
+
+Night Shift now offers a saved workspace shift. On first launch, choose an available Codex, Claude Code, Tirion, or Ollama provider and optionally enter a Zotero API key. Add a repository and agenda in the dashboard. Select that workspace and press Enter to start a background Auto shift with the saved settings. Use `night-shift settings` to update global defaults, or change mode, provider, duration, and concurrency from the workspace screen. The app stores reports under `~/.nightshift/runs/` and keeps the review checkout in each run directory.
+
+```sh
+night-shift providers
+night-shift workspace add /path/to/repo "Investigate reward hacking"
+night-shift start repo-name --mode research --hours 2
+night-shift status
+night-shift review
+night-shift logs
+```
+
+If a provider reaches its usage limit, select an available provider and continue the same run with `night-shift resume RUN_DIRECTORY --provider codex`. Existing JSON config shifts remain available through `night-shift start --config FILE`.
 
 Run `night-shift start` to open the setup prompts for a one-off shift.
 

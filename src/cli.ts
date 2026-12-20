@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { randomUUID } from "node:crypto";
-import { writeFile } from "node:fs/promises";
+import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
@@ -9,9 +9,13 @@ import { ensureDirectory, log, read, save, Shift } from "./runtime.js";
 import { git } from "./edit.js";
 import { supervise } from "./job.js";
 import { dev, research, type Config } from "./workflows.js";
-import { addWorkspace, listWorkspaces, stateDirectory, type Workspace } from "./workspaces.js";
+import { autonomous, type AutonomousConfig } from "./autonomous.js";
+import { detectProviders, loadSettings, saveSettings, saveZoteroKey, type Provider, type Settings } from "./settings.js";
+import { addWorkspace, listWorkspaces, saveWorkspace, stateDirectory, type Workspace } from "./workspaces.js";
 
-type Saved = { config: Config; deadline: number };
+type Saved = { config: Config | AutonomousConfig; deadline: number };
+
+function isAutonomous(config: Config | AutonomousConfig): config is AutonomousConfig { return "workspace" in config; }
 
 async function wizard(workspace?: Workspace): Promise<Config> {
   const rl = createInterface({ input: process.stdin, output: process.stdout });
@@ -43,6 +47,31 @@ async function wizard(workspace?: Workspace): Promise<Config> {
   } finally { rl.close(); }
 }
 
+async function setup(previous?: Settings): Promise<Settings> {
+  if (!process.stdin.isTTY) throw new Error("Setup requires an interactive terminal");
+  const found = await detectProviders();
+  console.log("\nDetected providers");
+  found.forEach((item, index) => console.log(`${index + 1}) ${item.provider} — ${item.available ? item.detail : "unavailable"}`));
+  const usable = found.filter(item => item.available);
+  if (!usable.length) throw new Error("Install and authenticate Codex, Claude Code, Tirion, or Ollama with a model");
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    const selected = await rl.question(`Provider number [${previous?.provider ?? usable[0].provider}]: `);
+    const provider = selected ? found[Number(selected) - 1] : found.find(item => item.provider === previous?.provider) ?? usable[0];
+    if (!provider?.available) throw new Error("Choose an available provider number");
+    const model = provider.provider === "ollama" ?
+      await rl.question(`Ollama model [${previous?.model ?? provider.models?.[0]}]: `) || previous?.model || provider.models?.[0] : previous?.model;
+    const key = await rl.question("Zotero API key (Enter to keep or skip): ");
+    const zoteroLibrary = key ? await saveZoteroKey(key.trim()) : previous?.zoteroLibrary;
+    const hours = Number(await rl.question(`Default hours [${previous?.hours ?? 7}]: `) || previous?.hours || 7);
+    const concurrency = Number(await rl.question(`Concurrent agents [${previous?.concurrency ?? 3}]: `) || previous?.concurrency || 3);
+    if (!Number.isFinite(hours) || hours <= 0 || !Number.isSafeInteger(concurrency) || concurrency < 1 || concurrency > 8) throw new Error("Invalid hours or concurrency");
+    const settings: Settings = { provider: provider.provider, model, hours, concurrency, zoteroLibrary };
+    await saveSettings(settings);
+    return settings;
+  } finally { rl.close(); }
+}
+
 async function selectWorkspace(): Promise<Workspace | undefined> {
   if (!process.stdin.isTTY) throw new Error("The dashboard needs a terminal. Use --help for commands.");
   const rl = createInterface({ input: process.stdin, output: process.stdout });
@@ -50,25 +79,50 @@ async function selectWorkspace(): Promise<Workspace | undefined> {
     while (true) {
       const workspaces = await listWorkspaces();
       console.log("\nNight Shift workspaces");
-      workspaces.forEach(({ name, repo }, index) => console.log(`${index + 1}) ${name} (${repo})`));
-      const choice = (await rl.question("Select a workspace, [a]dd a workspace, or [q]uit: ")).trim().toLowerCase();
+      workspaces.forEach(({ name, repo, mode }, index) => console.log(`${index + 1}) ${name}  ${mode ?? "auto"}  ${repo}`));
+      const choice = (await rl.question("Select a workspace, [a]dd, [s]ettings, or [q]uit: ")).trim().toLowerCase();
       if (choice === "q") return;
+      if (choice === "s") { rl.close(); await setup(await loadSettings()); return selectWorkspace(); }
       if (choice === "a") {
         const path = await rl.question("Trusted Git checkout path: ");
-        try {
-          await addWorkspace(path.trim());
-        } catch (error) {
-          console.error(String(error));
-        }
+        const agenda = await rl.question("Agenda: ");
+        try { await addWorkspace(path.trim(), agenda.trim()); }
+        catch (error) { console.error(String(error)); }
         continue;
       }
       const workspace = workspaces[Number(choice) - 1];
       if (workspace) return workspace;
-      console.error("Choose a workspace number, a, or q.");
+      console.error("Choose a workspace number, a, s, or q.");
     }
-  } finally {
-    rl.close();
-  }
+  } finally { rl.close(); }
+}
+
+async function configureWorkspace(workspace: Workspace, settings: Settings): Promise<Workspace | undefined> {
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    if (!workspace.agenda) workspace.agenda = (await rl.question(`Agenda for ${workspace.name}: `)).trim();
+    if (!workspace.agenda) throw new Error("A workspace agenda is required");
+    while (true) {
+      console.log(`\n${workspace.name}\nAgenda: ${workspace.agenda}\nMode: ${workspace.mode ?? "auto"}\nProvider: ${workspace.provider ?? settings.provider}\nHours: ${workspace.hours ?? settings.hours}\nAgents: ${workspace.concurrency ?? settings.concurrency}`);
+      const choice = (await rl.question("[Enter] Start, [a]genda, [m]ode, [p]rovider, [h]ours, [c]oncurrency, [q]uit: ")).trim().toLowerCase();
+      if (choice === "q") return;
+      if (choice === "a") workspace.agenda = (await rl.question("Agenda: ")).trim();
+      if (choice === "m") {
+        const mode = (await rl.question("Mode (auto/dev/research): ")).trim().toLowerCase();
+        if (mode === "auto" || mode === "dev" || mode === "research") workspace.mode = mode;
+      }
+      if (choice === "p") {
+        const found = (await detectProviders()).filter(item => item.available);
+        found.forEach((item, index) => console.log(`${index + 1}) ${item.provider} ${item.detail}`));
+        const selection = Number(await rl.question("Provider number: ")) - 1;
+        if (found[selection]) workspace.provider = found[selection].provider;
+      }
+      if (choice === "h") workspace.hours = Number(await rl.question("Hours: "));
+      if (choice === "c") workspace.concurrency = Number(await rl.question("Concurrent agents: "));
+      await saveWorkspace(workspace);
+      if (!choice) return workspace;
+    }
+  } finally { rl.close(); }
 }
 
 function argv(value: unknown): value is string[] {
@@ -100,7 +154,7 @@ async function execute(dir: string) {
   await log(dir, "worker", { pid: process.pid, mode: config.mode });
   const shift = new Shift(dir, config.model, deadline);
   try {
-    const report = config.mode === "dev" ? await dev(shift, config) : await research(shift, config);
+    const report = isAutonomous(config) ? await autonomous(shift, config) : config.mode === "dev" ? await dev(shift, config) : await research(shift, config);
     await writeFile(join(dir, "morning.md"), report, { mode: 0o600 });
     await log(dir, "report-written", "morning.md");
     console.log(join(dir, "morning.md"));
@@ -139,28 +193,89 @@ async function start(config: Config, runs: string) {
   await runLocked(dir);
 }
 
+async function startWorkspace(workspace: Workspace, settings: Settings) {
+  const provider = workspace.provider ?? settings.provider;
+  const available = (await detectProviders()).find(item => item.provider === provider);
+  if (!available?.available) throw new Error(`Provider ${provider} is unavailable. Choose another in workspace settings.`);
+  const model = provider === "ollama" ? `ollama:${settings.model ?? available.models?.[0]}` : "ollama:qwen2.5:3b";
+  const config: AutonomousConfig = {
+    workspace, provider, mode: workspace.mode ?? "auto", hours: workspace.hours ?? settings.hours,
+    concurrency: workspace.concurrency ?? settings.concurrency, model,
+    zoteroLibrary: settings.zoteroLibrary,
+    revision: await git(workspace.repo, ["rev-parse", "HEAD"])
+  };
+  if (!Number.isFinite(config.hours) || config.hours <= 0 || !Number.isSafeInteger(config.concurrency) || config.concurrency < 1 || config.concurrency > 8) throw new Error("Invalid shift hours or concurrency");
+  const dir = resolve(stateDirectory(), "runs", randomUUID());
+  await ensureDirectory(dir);
+  await save(join(dir, "run.json"), { config, deadline: Date.now() + config.hours * 3_600_000 });
+  const child = spawn(process.execPath, [process.argv[1], "_run", dir], { detached: true, stdio: "ignore" });
+  child.unref();
+  await save(join(dir, "process.json"), { pid: child.pid });
+  console.log(`Shift started: ${dir}`);
+}
+
+async function runs() {
+  const dir = join(stateDirectory(), "runs");
+  const entries = await readdir(dir).catch(error => { if (error.code === "ENOENT") return []; throw error; });
+  return entries.filter(entry => /^[a-f0-9-]{36}$/.test(entry)).sort().reverse().map(entry => join(dir, entry));
+}
+
+async function findRun(id?: string) {
+  const entries = await runs();
+  const match = id ? entries.find(entry => entry.endsWith(id)) : entries[0];
+  if (!match) throw new Error("Run not found");
+  return match;
+}
+
 async function main() {
   const [action, ...args] = process.argv.slice(2);
   if (action === undefined) {
+    const settings = await loadSettings() ?? await setup();
     const workspace = await selectWorkspace();
-    if (workspace) await start(await wizard(workspace), join(stateDirectory(), "runs"));
+    if (workspace) {
+      const configured = await configureWorkspace(workspace, settings);
+      if (configured) await startWorkspace(configured, settings);
+    }
     return;
   }
+  if (action === "_run") return runLocked(resolve(args[0]));
   if (action === "_supervise") return supervise(args[0]);
   if (action === "_execute") return execute(args[0]);
   if (action === "--help") {
     console.log([
       "night-shift",
-      "night-shift workspace add REPO",
+      "night-shift setup | settings | providers",
+      "night-shift workspace add REPO [AGENDA]",
       "night-shift workspace list",
       "night-shift start [--config FILE] [--runs DIR]",
-      "night-shift resume RUN_DIRECTORY"
+      "night-shift start WORKSPACE [--mode auto|dev|research] [--hours N] [--provider NAME]",
+      "night-shift status | logs [RUN_ID] | review [RUN_ID] | stop [RUN_ID] | resume RUN_DIRECTORY"
     ].join("\n"));
     return;
   }
+  if (action === "setup" || action === "settings") { await setup(await loadSettings()); return; }
+  if (action === "providers") { for (const item of await detectProviders()) console.log(`${item.provider}\t${item.available ? item.detail : "unavailable"}`); return; }
+  if (["status", "logs", "review", "stop"].includes(action)) {
+    if (action === "status") {
+      for (const dir of await runs()) {
+        const report = await readFile(join(dir, "morning.md"), "utf8").then(() => "complete", () => "running or interrupted");
+        console.log(`${dir}\t${report}`);
+      }
+      return;
+    }
+    const dir = await findRun(args[0]);
+    if (action === "stop") {
+      const proc = await read<{ pid: number }>(join(dir, "process.json"));
+      if (!proc) throw new Error("Run has no background process");
+      process.kill(proc.pid, "SIGTERM");
+      console.log(`Stopped ${dir}`); return;
+    }
+    const path = join(dir, action === "logs" ? "shift.jsonl" : "morning.md");
+    console.log(await readFile(path, "utf8")); return;
+  }
   if (action === "workspace") {
-    if (args.length === 2 && args[0] === "add") {
-      const workspace = await addWorkspace(args[1]);
+    if ((args.length === 2 || args.length === 3) && args[0] === "add") {
+      const workspace = await addWorkspace(args[1], args[2]);
       console.log(`${workspace.name}\t${workspace.repo}`);
       return;
     }
@@ -168,11 +283,36 @@ async function main() {
       for (const workspace of await listWorkspaces()) console.log(`${workspace.name}\t${workspace.repo}`);
       return;
     }
-    throw new Error("Use workspace add REPO or workspace list");
+    throw new Error("Use workspace add REPO [AGENDA] or workspace list");
   }
-  if (action === "resume" && args.length === 1) return runLocked(resolve(args[0]));
+  if (action === "resume" && (args.length === 1 || args.length === 3 && args[1] === "--provider")) {
+    const dir = resolve(args[0]);
+    if (args.length === 3) {
+      const provider = args[2] as Provider;
+      const available = (await detectProviders()).find(item => item.provider === provider);
+      if (!available?.available) throw new Error("Choose an available provider");
+      const saved = await read<Saved>(join(dir, "run.json"));
+      if (!saved || !isAutonomous(saved.config)) throw new Error("Provider switching requires a workspace shift");
+      saved.config.provider = provider;
+      if (provider === "ollama") saved.config.model = `ollama:${available.models?.[0]}`;
+      await save(join(dir, "run.json"), saved);
+    }
+    return runLocked(dir);
+  }
   if (action !== "start") throw new Error("Use --help for usage");
-  const opts = parseArgs({ args, options: { config: { type: "string" }, runs: { type: "string" } } }).values;
+  const parsed = parseArgs({ args, allowPositionals: true, options: { config: { type: "string" }, runs: { type: "string" }, mode: { type: "string" }, hours: { type: "string" }, provider: { type: "string" } } });
+  const opts = parsed.values;
+  if (parsed.positionals.length) {
+    const settings = await loadSettings() ?? await setup();
+    const workspaces = await listWorkspaces();
+    const workspace = workspaces.find(item => item.id === parsed.positionals[0] || item.name === parsed.positionals[0]);
+    if (!workspace) throw new Error("Workspace not found");
+    if (!workspace.agenda) throw new Error("Workspace agenda missing. Open the dashboard to set it.");
+    if (opts.mode) { if (!["auto", "dev", "research"].includes(opts.mode)) throw new Error("Invalid mode"); workspace.mode = opts.mode as Workspace["mode"]; }
+    if (opts.hours) workspace.hours = Number(opts.hours);
+    if (opts.provider) { if (!["codex", "claude", "tirion", "ollama"].includes(opts.provider)) throw new Error("Invalid provider"); workspace.provider = opts.provider as Provider; }
+    await startWorkspace(workspace, settings); return;
+  }
   const config = opts.config ? await read<Config>(resolve(opts.config)) : await wizard();
   if (!config) throw new Error("Configuration not found");
   await start(config, opts.runs ?? "runs");
