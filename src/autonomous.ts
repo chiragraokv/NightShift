@@ -2,7 +2,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { availableParallelism, freemem } from "node:os";
 import { checkout, git } from "./edit.js";
-import { command, log, redact, save, type Shift } from "./runtime.js";
+import { command, log, redact, save, saveText, type Shift } from "./runtime.js";
 import { EventWriter, type RunState } from "./orchestration/events.js";
 import { parsePlan, plannerInstructions } from "./orchestration/planner.js";
 import { ceiling, nextLimit, selectTasks, type Outcome } from "./orchestration/swarm.js";
@@ -179,7 +179,7 @@ export async function autonomous(shift: Shift, config: AutonomousConfig) {
   const measured = tasks.flatMap(task => task.measurements ?? []);
   const summary = summarizeMeasurements(measured);
   const report = `# Night Shift morning report\n\nWorkspace: ${workspace.name}\nAgenda: ${workspace.agenda}\nMode: ${config.mode}\nProvider: ${provider}\nReview worktree: ${review}\n\n## Lead plan\n${lead}\n\n## Workers\n${tasks.map(task => `### ${task.role}\nStatus: ${task.status}\nCommit: ${task.commit ?? "none"}\nWorker notes (unverified):\n${task.output ?? ""}`).join("\n\n")}\n\n## Integrated files\n${changed || "No changes integrated"}\n\n## Research measurements\n${summary.map(item => `- ${item.variant}: ${item.mean ?? "missing"} ± ${item.std ?? "missing"} (n=${item.n})`).join("\n") || "No measured experiments"}\n\n## Review verification\n${finalCheck.command} exited ${finalCheck.code}\n${finalCheck.output}\n\n## Zotero sources\n${sources.map(source => `- ${source.title} ${source.link}`).join("\n") || "No Zotero sources"}\n`;
-  await writeFile(join(shift.dir, "morning.md"), redact(report), { mode: 0o600 });
+  await saveText(join(shift.dir, "morning.md"), report);
   await save(join(shift.dir, "report.json"), {
     schemaVersion: 1, workspace: workspace.name, agenda: workspace.agenda, mode: config.mode,
     provider, reviewWorktree: review, integratedFiles: changed.split("\n").filter(Boolean),
