@@ -6,6 +6,7 @@ import { command, log, redact, save, saveText, type Shift } from "./runtime.js";
 import { EventWriter, type RunState } from "./orchestration/events.js";
 import { parsePlan, plannerInstructions } from "./orchestration/planner.js";
 import { needsHumanReview, parseReview, type Review } from "./orchestration/review.js";
+import { integrateCommit } from "./orchestration/integrate.js";
 import { newFailures } from "./orchestration/verify.js";
 import { ceiling, nextLimit, selectTasks, type Outcome } from "./orchestration/swarm.js";
 import { applyDelta, type Task as BoardTask } from "./orchestration/board.js";
@@ -167,16 +168,8 @@ export async function autonomous(shift: Shift, config: AutonomousConfig) {
     allTasks.push(...tasks);
     if (tasks.some(task => task.status === "credits")) throw new ProviderError("credits", `${provider} usage limit reached. Run night-shift resume ${shift.dir} --provider NAME`);
     for (const task of tasks.filter(task => task.commit && task.status === "completed")) {
-      task.status = await shift.step(`integrate-${task.id}`, async () => {
-        const equivalent = await git(review, ["cherry", "HEAD", task.commit!]);
-        if (equivalent.split("\n").some(line => line.startsWith("- "))) return "integrated";
-        const result = await command(["git", "-c", "user.name=Night Shift", "-c", "user.email=night-shift@users.noreply.github.com", "cherry-pick", task.commit!], review, Math.min(60000, shift.remaining()));
-        if (result.code) {
-          await command(["git", "cherry-pick", "--abort"], review, 10000);
-          return "conflict";
-        }
-        return "integrated";
-      });
+      task.status = await shift.step(`integrate-${task.id}`,
+        () => integrateCommit(review, task.commit!, Math.min(60000, shift.remaining())));
       await log(shift.dir, "integration", { id: task.id, status: task.status });
       await events.emit("integrate.result", { state: task.status }, task.id, task.id);
     }
