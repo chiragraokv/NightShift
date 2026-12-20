@@ -9,6 +9,6 @@ dist/
 runs/
 .scannerwork/
 *.local.json
-
+.venv
 /my-night-shift/
 /night-shift-launch.log
