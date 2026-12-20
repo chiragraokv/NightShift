@@ -6,13 +6,17 @@ Night Shift is a terminal app for overnight repository maintenance and research 
 
 Use Linux with Node 24, Git, and util-linux (`flock` and `prlimit`). The default model is `ollama:qwen2.5:3b`. Make sure Ollama is running and `ollama list` includes that model, or set `OMEGA_MODEL` to a configured Omega model before starting the menu. Install and authenticate Tirion if you want the app to edit code. Research mode also needs Python.
 
-Run these commands from the Night Shift checkout:
+Install the terminal app from the Night Shift checkout:
 
 ```sh
 npm ci
-npm run build
-npm start
+npm install -g .
+night-shift
 ```
+
+Add a trusted local checkout from the dashboard or run `night-shift workspace add /path/to/repo`. Run `night-shift workspace list` to see saved checkouts. Select a workspace in the dashboard to open the Dev or Research setup with its repo prefilled. The app stores dashboard runs and workspace records under `~/.nightshift/`. Set `NIGHT_SHIFT_HOME` to use another directory.
+
+Run `night-shift start` to open the setup prompts for a one-off shift.
 
 To try Research without a Zotero account or another repo, run the bundled example instead of opening the menu:
 
