@@ -256,23 +256,35 @@ async function main() {
   if (action === "setup" || action === "settings") { await setup(await loadSettings()); return; }
   if (action === "providers") { for (const item of await detectProviders()) console.log(`${item.provider}\t${item.available ? item.detail : "unavailable"}`); return; }
   if (["status", "logs", "review", "stop"].includes(action)) {
+    const json = args.includes("--json");
+    const runId = args.find(arg => arg !== "--json");
     if (action === "status") {
+      const records: unknown[] = [];
       for (const dir of await runs()) {
         const report = await readFile(join(dir, "morning.md"), "utf8").then(() => "complete", async () =>
           readFile(join(dir, "incomplete.md"), "utf8").then(() => "interrupted", () => "running"));
-        console.log(`${dir}\t${report}`);
+        const state = await read<Record<string, unknown>>(join(dir, "state.json"));
+        records.push({ dir, status: report, state: state ?? null });
+        if (!json) console.log(`${dir}\t${report}`);
       }
+      if (json) console.log(JSON.stringify(records));
       return;
     }
-    const dir = await findRun(args[0]);
+    const dir = await findRun(runId);
     if (action === "stop") {
       const proc = await read<{ pid: number }>(join(dir, "process.json"));
       if (!proc) throw new Error("Run has no background process");
       process.kill(proc.pid, "SIGTERM");
-      console.log(`Stopped ${dir}`); return;
+      console.log(json ? JSON.stringify({ dir, status: "stopped" }) : `Stopped ${dir}`); return;
+    }
+    if (action === "review" && json) {
+      const report = await read<Record<string, unknown>>(join(dir, "report.json"));
+      if (!report) throw new Error("Structured report unavailable for this run");
+      console.log(JSON.stringify(report)); return;
     }
     const path = join(dir, action === "logs" ? "shift.jsonl" : "morning.md");
-    console.log(await readFile(path, "utf8")); return;
+    const content = await readFile(path, "utf8");
+    console.log(json ? JSON.stringify(action === "logs" ? content.trim().split("\n").map(line => JSON.parse(line)) : { markdown: content }) : content); return;
   }
   if (action === "workspace") {
     if ((args.length === 2 || args.length === 3) && args[0] === "add") {

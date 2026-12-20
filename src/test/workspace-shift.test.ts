@@ -1,0 +1,46 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+
+const exec = promisify(execFile);
+const cli = resolve(dirname(fileURLToPath(import.meta.url)), "../cli.js");
+
+async function git(repo: string, ...args: string[]) { return (await exec("git", ["-C", repo, ...args])).stdout.trim(); }
+
+test("workspace shift integrates a fake worker commit and leaves source checkout clean", { timeout: 30000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), "night-shift-workspace-"));
+  const repo = join(root, "repo");
+  const bin = join(root, "bin");
+  await mkdir(repo); await mkdir(bin);
+  try {
+    await exec("git", ["init", "-q", repo]);
+    await writeFile(join(repo, "README.md"), "Example project\n");
+    await git(repo, "add", "README.md");
+    await git(repo, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "initial");
+    const fake = join(bin, "codex");
+    await writeFile(fake, `#!/usr/bin/env node\nconst fs=require('node:fs');\nconst args=process.argv.slice(2);\nif(args[0]==='--version'||args[0]==='login'){console.log('ready');process.exit(0)}\nif(args[0]==='exec'){if(args.at(-1).includes('implementation worker')) fs.writeFileSync('worker.txt','verified change\\n');console.log('done');process.exit(0)}\nprocess.exit(1);\n`, { mode: 0o755 });
+    const env = { ...process.env, NIGHT_SHIFT_HOME: join(root, "state"), PATH: bin + ":" + process.env.PATH };
+    await exec(process.execPath, [cli, "workspace", "add", repo, "Improve the example"], { env });
+    await writeFile(join(root, "state", "settings.json"), JSON.stringify({ provider: "codex", hours: 0.1, concurrency: 1 }));
+    await exec(process.execPath, [cli, "start", "repo"], { env });
+    const run = join(root, "state", "runs", (await readdir(join(root, "state", "runs")))[0]);
+    let report = "";
+    for (let i = 0; i < 100; i++) {
+      report = await readFile(join(run, "morning.md"), "utf8").catch(() => "");
+      if (report) break;
+      await new Promise(done => setTimeout(done, 100));
+    }
+    assert.match(report, /worker.txt/);
+    assert.equal(await git(repo, "status", "--porcelain"), "");
+    assert.equal(await readFile(join(run, "worktree", "worker.txt"), "utf8"), "verified change\n");
+    const state = JSON.parse(await readFile(join(run, "state.json"), "utf8")) as { phase: string };
+    assert.equal(state.phase, "finished");
+    const structured = JSON.parse((await exec(process.execPath, [cli, "review", "--json"], { env })).stdout) as { integratedFiles: string[] };
+    assert.deepEqual(structured.integratedFiles, ["worker.txt"]);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
