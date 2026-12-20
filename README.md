@@ -1,5 +1,9 @@
 # Night Shift
 
+## Live dashboard
+
+Run `npm run dashboard` from the Night Shift checkout, then open `http://127.0.0.1:4173`. The dashboard reads the private `runs/` directory and refreshes every three seconds. Set `NIGHT_SHIFT_RUNS` to another run directory or `PORT` to another port if needed. It shows each agent's latest logged task, the orchestration pipeline, and the event feed. The dashboard listens on localhost only.
+
 Night Shift is a terminal app for overnight repository maintenance and research experiments. Install it in its own folder, then point it at a local checkout of the project you want to work on. Omega runs the agents and saves completed steps. Tirion writes proposed changes in a separate Git worktree. A human reviews and merges any pull request.
 
 ## Start here
