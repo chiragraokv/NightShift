@@ -4,9 +4,6 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Night Shift — Live console</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@700;800&family=Roboto+Mono:wght@400;500;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
@@ -40,16 +37,13 @@
         <summary>Workspace launch settings</summary>
         <form id="workspace-form">
           <label>Agenda <input name="agenda" required></label>
-          <details>
-            <summary>Chat with the planner</summary>
-            <div id="agenda-history" aria-live="polite"></div>
-            <div id="agenda-choices"></div>
-            <label>Message <textarea id="agenda-message" rows="3"></textarea></label>
-            <button id="agenda-send" type="button">Send to planner</button>
-          </details>
           <label>Mode <select name="mode"><option>auto</option><option>dev</option><option>research</option></select></label>
           <label>Hours <input name="hours" type="number" min="0.03" max="72" step="any" required></label>
           <label>Concurrency <input name="concurrency" type="number" min="1" max="8" required></label>
+          <label>Output directory <input name="outputDirectory" placeholder=".night_shift"></label>
+          <label>SonarQube project <input name="sonarProject" placeholder="Optional project key"></label>
+          <label><input name="debug" type="checkbox"> Detailed logging</label>
+          <p>Run checkpoints and reports stay in the workspace output directory. Resume replays successful Omega steps.</p>
           <label>Approved commands (JSON argument arrays) <textarea name="allowlist" rows="2"></textarea></label>
           <div id="workspace-profiles"></div>
           <button type="submit" value="save">Save workspace</button>
@@ -72,6 +66,16 @@
         <div>
           <div class="kicker">OVERNIGHT WORKSPACE / COMMAND CENTER</div>
           <h1>Keep the work<br><em>moving.</em></h1>
+          <section class="planner-chat" aria-label="Planner chat">
+            <input id="planner-open" type="text" aria-label="Describe your agenda" placeholder="Describe your agenda or revise the plan…">
+            <div id="planner-expanded" hidden>
+              <div id="planner-conversation" aria-live="polite"></div>
+              <div id="planner-options"></div>
+              <textarea id="planner-input" rows="3" placeholder="Tell the planner what you want to accomplish"></textarea>
+              <button id="planner-send" type="button">Send</button>
+              <button id="planner-collapse" type="button">Collapse</button>
+            </div>
+          </section>
           <p>Dynamic agent windows driven by the orchestrator. Click any spawned agent—or the orchestrator itself—to inspect its live output.</p>
           <div class="hero-actions">
             <span class="live-tag"><span class="pulse"></span><span id="shift-status">AWAITING SHIFT</span></span>
@@ -99,10 +103,12 @@
         <label class="select-wrap">RUN <select id="run-select" aria-label="Select run"></select></label>
       </section>
       <div class="shift-controls">
+        <button id="start-shift" type="button">Start</button>
         <button id="stop-shift" type="button" disabled>STOP</button>
         <label>Output <select id="run-output" aria-label="Run output"></select></label>
         <a id="open-run-output" target="_blank" rel="noopener" hidden>Open output</a>
       </div>
+      <article id="markdown-output" class="markdown-output" hidden></article>
 
       <section class="summary">
         <div>
@@ -146,7 +152,7 @@
               <h2>Orchestrator<span class="green">.</span></h2>
             </div>
           </div>
-          <div class="plan-panel" id="orchestrator-card" role="button" tabindex="0" aria-label="Inspect orchestrator Tirion window">
+          <div class="plan-panel" id="orchestrator-card" role="button" tabindex="0" aria-label="Inspect orchestrator output">
             <div class="panel-top">
               <span class="terminal-dots"><i></i><i></i><i></i></span>
               <span>orchestrator / plan</span>
@@ -177,16 +183,16 @@
         <div class="feed-panel">
           <div class="panel-top">
             <span class="terminal-dots"><i></i><i></i><i></i></span>
-            <span id="tirion-title">Orchestrator output</span>
-            <span class="panel-indicator" id="tirion-source">● STREAMING</span>
+            <span id="agent-output-title">Orchestrator output</span>
+            <span class="panel-indicator" id="agent-output-source">● STREAMING</span>
           </div>
           <div class="window-tabs" id="window-tabs" role="tablist" aria-label="Select agent window"></div>
           <label>Invocation <select id="agent-invocation"></select></label>
-          <div class="tirion-meta" id="tirion-meta"></div>
+          <div class="agent-output-meta" id="agent-output-meta"></div>
           <details id="queued-agent-settings" hidden><summary>Queued worker settings</summary>
             <form id="queued-agent-form"><div id="queued-agent-profiles"></div><button type="submit">Apply worker settings</button></form>
           </details>
-          <pre id="tirion-log" class="tirion-log" aria-live="polite"></pre>
+          <pre id="agent-output-log" class="agent-output-log" aria-live="polite"></pre>
           <div id="feed" class="feed"></div>
         </div>
       </section>

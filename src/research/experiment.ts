@@ -29,7 +29,18 @@ export function summarizeMeasurements(measurements: Measurement[]) {
 export function commandAllowed(argv: string[], allowlist: string[][]): boolean {
   return allowlist.some(rule => rule.length === argv.length && rule.every((part, i) => part === "*" || part === argv[i]));
 }
+export function validExtractor(extractor: string): boolean {
+  if (typeof extractor !== "string" || extractor.length > 128) return false;
+  if (extractor.startsWith("json:")) return /^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*){0,7}$/.test(extractor.slice(5)) &&
+    !extractor.slice(5).split(".").some(part => ["__proto__", "prototype", "constructor"].includes(part));
+  if (extractor.startsWith("regex:")) {
+    const match = extractor.slice(6).match(/^([A-Za-z0-9 _:=/.-]{1,64})\((.*)\)$/);
+    return Boolean(match && [String.raw`\d+`, String.raw`\d+\.\d+`, String.raw`-?\d+`, String.raw`-?\d+\.\d+`].includes(match[2]));
+  }
+  return false;
+}
 export function extractMetric(output: string, extractor: string): number | undefined {
+  if (!validExtractor(extractor) || output.length > 1_000_000) return;
   if (extractor.startsWith("regex:")) {
     const match = new RegExp(extractor.slice(6)).exec(output);
     const value = Number(match?.[1]);
@@ -50,7 +61,7 @@ export async function validateExperiment(spec: ExperimentSpec, allowlist: string
   const errors: string[] = [];
   if (!/^[a-zA-Z0-9_-]+$/.test(spec.id)) errors.push("invalid experiment id");
   if (!spec.hypothesis || !spec.question || !spec.metric?.name || !["max", "min"].includes(spec.metric.direction)) errors.push("missing research question or metric");
-  if (!spec.metric.extract.startsWith("json:") && !spec.metric.extract.startsWith("regex:")) errors.push("unsupported metric extractor");
+  if (!validExtractor(spec.metric.extract)) errors.push("unsupported or unsafe metric extractor");
   if (!spec.baseline?.command?.length || !spec.variants?.length) errors.push("baseline and variants are required");
   if (!spec.seeds?.length || spec.seeds.some(seed => !Number.isSafeInteger(seed))) errors.push("valid seeds required");
   if (!Number.isFinite(spec.smoke?.maxSeconds) || spec.smoke.maxSeconds <= 0 || spec.smoke.maxSeconds > 60) errors.push("smoke limit must be 1–60 seconds");

@@ -8,7 +8,7 @@ The `nifht_shift_v2.3` branch and worktree start at main commit `6915495`.
 - The workspace sidebar collapses. Its right-click action removes the workspace registration and leaves run data on disk. Selecting a workspace filters the run dropdown. Selecting a run populates the output dropdown.
 - The central STOP button signals the background run supervisor. On Linux, Night Shift checks that the process command line matches the selected run before signaling it.
 - The workspace form has a read-only Codex planner conversation. It supports free-text replies and clickable choices. When the planner proposes a finished agenda, the form displays it for editing before launch.
-- Codex model discovery uses the local app server's initialize and model/list protocol. The model selector shows returned model IDs and the effort selector uses the selected model's reported efforts. Tirion's model list still comes from the selected profile. The selected model and effort are sent to the runtime.
+- Codex model discovery uses the local app server's initialize and model/list protocol. The model selector shows returned model IDs and the effort selector uses the selected model's reported efforts. The selected model and effort are sent to the runtime.
 - Codex worker permission overrides map to native workspace-write or danger-full-access sandbox modes. Planner and reviewer invocations use read-only. The advanced command allowlist still controls Night Shift's separately launched verification and experiment commands.
 
 ## Skipped or partial

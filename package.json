@@ -2,9 +2,19 @@
   "name": "night-shift",
   "version": "0.1.0",
   "type": "module",
-  "bin": { "night-shift": "dist/cli.js" },
-  "files": ["dist/", "tools/ns_run.py", "config.example.json", "research.example.json", "examples/"],
-  "engines": { "node": ">=24" },
+  "bin": {
+    "night-shift": "dist/cli.js"
+  },
+  "files": [
+    "dist/",
+    "tools/ns_run.py",
+    "config.example.json",
+    "research.example.json",
+    "examples/"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "prepare": "npm run build",
@@ -14,6 +24,14 @@
     "start": "node dist/cli.js",
     "dashboard": "node dist/dashboard.js"
   },
-  "dependencies": { "@future-agi/omega-core": "1.7.0" },
-  "devDependencies": { "@types/node": "^22.0.0", "typescript": "^5.7.0" }
+  "dependencies": {
+    "@future-agi/omega-core": "1.7.0",
+    "dompurify": "^3.5.2",
+    "isomorphic-dompurify": "^3.19.0",
+    "marked": "^18.4.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.7.0"
+  }
 }

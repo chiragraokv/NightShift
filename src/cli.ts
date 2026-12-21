@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 import { randomUUID } from "node:crypto";
-import { readdir, readFile, rm } from "node:fs/promises";
+import { readdir, readFile, realpath, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { authorizedRunDirectory } from "./security-paths.js";
 import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
 import { spawn } from "node:child_process";
@@ -29,7 +31,7 @@ async function wizard(workspace?: Workspace): Promise<Config> {
     const common = { repo, revision: "HEAD", hours, model: process.env.OMEGA_MODEL ?? "ollama:qwen2.5:3b" };
     if (mode === "1" || mode === "dev") {
       const agenda = await rl.question("Approved agenda: ");
-      const allowEdits = (await rl.question("Allow Tirion to edit a separate checkout? [y/N]: ")) === "y";
+      const allowEdits = false;
       const tests = JSON.parse(await rl.question('Approved test argument arrays [[]]: ') || "[]");
       return { ...common, mode: "dev", agenda, allowEdits, tests,
         github: await rl.question("GitHub owner/repo for PR review (optional): ") || undefined,
@@ -40,10 +42,10 @@ async function wizard(workspace?: Workspace): Promise<Config> {
     const metric = await rl.question("Metric: ");
     const library = await rl.question("Zotero library (users/123 or groups/123): ");
     const key = await rl.question("Zotero collection key: ");
-    const path = (await rl.question("Generate an experiment with Tirion? [y/N]: ")) === "y" ? "generate" : "existing";
+    const path = "existing";
     const script = await rl.question("Python script path relative to checkout: ");
     const args = JSON.parse(await rl.question("Approved Python argument array [[]]: ") || "[]");
-    const smokeArgs = path === "generate" ? JSON.parse(await rl.question("Approved smoke argument array [[]]: ") || "[]") : undefined;
+    const smokeArgs = undefined;
     const cpuSeconds = Number(await rl.question("Experiment CPU seconds [3600]: ") || "3600");
     return { ...common, mode: "research", question, data, metric, script, path, args, smokeArgs, cpuSeconds, zotero: { library, key } };
   } finally { rl.close(); }
@@ -55,7 +57,7 @@ async function setup(previous?: Settings): Promise<Settings> {
   console.log("\nDetected providers");
   found.forEach((item, index) => console.log(`${index + 1}) ${item.provider} — ${item.available ? item.detail : "unavailable"}`));
   const usable = found.filter(item => item.available);
-  if (!usable.length) throw new Error("Install and authenticate Codex, Claude Code, Tirion, or Ollama with a model");
+  if (!usable.length) throw new Error("Install and authenticate Codex, Claude Code, or Ollama with a model");
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   try {
     const selected = await rl.question(`Provider number [${previous?.provider ?? usable[0].provider}]: `);
@@ -197,9 +199,12 @@ async function execute(dir: string) {
   } finally { clearInterval(pulse); }
 }
 
-function runLocked(dir: string) {
+async function runLocked(path: string, explicitRoot?: string) {
+  const dir = await authorizedRunDirectory(path, explicitRoot);
+  const entry = await realpath(fileURLToPath(import.meta.url));
+  if (entry !== await realpath(process.argv[1])) throw new Error("Unexpected application entry point");
   return new Promise<void>((done, fail) => {
-    const child = spawn("flock", ["-n", "--no-fork", join(dir, "run.lock"), process.execPath, process.argv[1], "_execute", dir], { stdio: "inherit" });
+    const child = spawn("/usr/bin/flock", ["-n", "--no-fork", join(dir, "run.lock"), process.execPath, entry, "_execute", dir], { stdio: "inherit", shell: false });
     const stop = () => child.kill("SIGTERM");
     process.once("SIGTERM", stop);
     process.once("SIGINT", stop);
@@ -222,7 +227,7 @@ async function start(config: Config, runs: string) {
   await ensureDirectory(dir);
   await save(join(dir, "run.json"), { config, deadline: Date.now() + config.hours * 3_600_000 });
   console.log(`Run directory: ${dir}`);
-  await runLocked(dir);
+  await runLocked(dir, resolve(runs));
 }
 
 async function startWorkspace(workspace: Workspace, settings: Settings) {
@@ -255,7 +260,7 @@ async function main() {
   }
   if (action === "_run") return runLocked(resolve(args[0]));
   if (action === "_supervise") return supervise(args[0]);
-  if (action === "_execute") return execute(args[0]);
+  if (action === "_execute") return execute(await authorizedRunDirectory(resolve(args[0])));
   if (action === "--help") {
     console.log([
       "night-shift",
@@ -341,7 +346,7 @@ async function main() {
     return;
   }
   if (action === "resume" && (args.length === 1 || args.length === 3 && args[1] === "--provider")) {
-    const dir = resolve(args[0]);
+    const dir = await realpath(resolve(args[0]));
     if (args.length === 3) {
       const provider = args[2] as Provider;
       const available = (await detectProviders()).find(item => item.provider === provider);
@@ -366,7 +371,7 @@ async function main() {
     if (!workspace.agenda) throw new Error("Workspace agenda missing. Open the dashboard to set it.");
     if (opts.mode) { if (!["auto", "dev", "research"].includes(opts.mode)) throw new Error("Invalid mode"); workspace.mode = opts.mode as Workspace["mode"]; }
     if (opts.hours) workspace.hours = Number(opts.hours);
-    if (opts.provider) { if (!["codex", "claude", "tirion", "ollama"].includes(opts.provider)) throw new Error("Invalid provider"); workspace.provider = opts.provider as Provider; }
+    if (opts.provider) { if (!["codex", "claude", "ollama"].includes(opts.provider)) throw new Error("Invalid provider"); workspace.provider = opts.provider as Provider; }
     await startWorkspace(workspace, settings); return;
   }
   const config = opts.config ? await read<Config>(resolve(opts.config)) : await wizard();

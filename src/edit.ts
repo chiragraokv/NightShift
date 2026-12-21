@@ -28,21 +28,6 @@ export async function checkout(s: Shift, target: Target) {
   return cwd;
 }
 
-export async function edit(s: Shift, cwd: string, id: string, task: string) {
-  return s.step(id, async () => {
-    await log(s.dir, "tirion-request", { id, task });
-    const result = await command([
-      "tirion", "--access", "workspace", "--shell-sandbox", "required",
-      "--session-id", `${basename(s.dir)}-${id}`, "--resume-existing",
-      "--prompt-permission-mode", "fail-on-ask", "--prompt",
-      `Implement this approved bounded code task. Use only this checkout. Do not commit, push, change CI security policy, weaken tests, or execute untrusted commands.\n${task}`
-    ], cwd, s.remaining());
-    await log(s.dir, "tirion-result", { id, ...result });
-    if (result.code) throw new Error(`Tirion failed in ${id}; see shift.jsonl`);
-    return result.output;
-  });
-}
-
 export async function testCommands(s: Shift, cwd: string, commands: string[][], id: string, timeout = Infinity) {
   return s.step(id, async () => {
     const results = [];

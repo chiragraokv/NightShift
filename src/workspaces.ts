@@ -6,7 +6,7 @@ import { git } from "./edit.js";
 import { ensureDirectory, read, save } from "./runtime.js";
 import type { Provider, RoleProfiles } from "./settings.js";
 
-export type Workspace = { profiles?: RoleProfiles; id: string; name: string; repo: string; agenda?: string; mode?: "dev" | "research" | "auto"; provider?: Provider; hours?: number; concurrency?: number; branch?: string; allowlist?: string[][]; autonomy?: 0 | 1 | 2 | 3 };
+export type Workspace = { profiles?: RoleProfiles; id: string; name: string; repo: string; agenda?: string; mode?: "dev" | "research" | "auto"; provider?: Provider; hours?: number; concurrency?: number; branch?: string; allowlist?: string[][]; autonomy?: 0 | 1 | 2 | 3; sonarProject?: string; outputDirectory?: string; debug?: boolean };
 
 export async function discoverCommands(repo: string): Promise<string[][]> {
   const manifest = await readFile(join(repo, "package.json"), "utf8").then(text => JSON.parse(text) as { scripts?: Record<string, string> }, () => null);

@@ -22,7 +22,7 @@ test("usage limit resumes the same worker worktree with another provider", { tim
     await exec("git", ["-C", repo, "add", "."]);
     await exec("git", ["-C", repo, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "initial"]);
     await writeFile(join(bin, "codex"), `#!/usr/bin/env node\nconst args=process.argv.slice(2);if(args[0]==='--version'||args[0]==='login'){console.log('ready');process.exit(0)}if(args.at(-1).includes('lead agent')){console.log(${JSON.stringify(plan)});process.exit(0)}console.error('usage limit reached');process.exit(1)\n`, { mode: 0o755 });
-    await writeFile(join(bin, "tirion"), `#!/usr/bin/env node\nconst fs=require('node:fs');const args=process.argv.slice(2);if(args[0]==='--version'){console.log('tirion-test');process.exit(0)}if(args[0]==='providers'){console.log('test + ok');process.exit(0)}if(args.at(-1).includes('lead agent')){console.log(JSON.stringify({add:[],update:[],cancel:[],notes:'done',reportHints:[]}));process.exit(0)}fs.writeFileSync('worker.txt','recovered\\n');console.log('done')\n`, { mode: 0o755 });
+    await writeFile(join(bin, "claude"), `#!/usr/bin/env node\nconst fs=require('node:fs');const args=process.argv.slice(2);if(args[0]==='--version'){console.log('claude-test');process.exit(0)}if(args[0]==='auth'){console.log('authenticated');process.exit(0)}if(args.at(-1).includes('lead agent')){console.log(JSON.stringify({add:[],update:[],cancel:[],notes:'done',reportHints:[]}));process.exit(0)}fs.writeFileSync('worker.txt','recovered\\n');console.log('done')\n`, { mode: 0o755 });
     const env = { ...process.env, NIGHT_SHIFT_HOME: join(root, "state"), PATH: bin + ":" + process.env.PATH };
     await exec(process.execPath, [cli, "workspace", "add", repo, "Improve example"], { env });
     const workspaceFile = join(root, "state", "workspaces", (await readdir(join(root, "state", "workspaces")))[0]);
@@ -38,7 +38,7 @@ test("usage limit resumes the same worker worktree with another provider", { tim
     }
     assert.match(await readFile(join(run, "incomplete.md"), "utf8"), /usage limit/i);
     const before = await readFile(join(run, "tasks.json"), "utf8");
-    await exec(process.execPath, [cli, "resume", run, "--provider", "tirion"], { env, timeout: 20000 });
+    await exec(process.execPath, [cli, "resume", run, "--provider", "claude"], { env, timeout: 20000 });
     const report = await readFile(join(run, "morning.md"), "utf8");
     assert.match(report, /worker.txt/);
     assert.equal(await readFile(join(run, "worktree", "worker.txt"), "utf8"), "recovered\n");

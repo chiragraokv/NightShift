@@ -110,7 +110,7 @@ export async function autonomous(shift: Shift, config: AutonomousConfig) {
       freeMemory: freemem(), cores: availableParallelism()
     }));
     const resourceCap = Math.max(1, Math.min(Math.floor(resources.freeMemory / (2 * 1024 ** 3)), Math.floor(resources.cores / 2)));
-    const cap = ceiling({ userCap: config.concurrency, hardCap: (profiles?.worker?.provider ?? provider) === "ollama" || profiles?.worker?.profile === "ollama" ? 2 : config.mode === "research" ? 3 : 4,
+    const cap = ceiling({ userCap: config.concurrency, hardCap: (profiles?.worker?.provider ?? provider) === "ollama" ? 2 : config.mode === "research" ? 3 : 4,
       independentReady: board.filter(item => item.state === "ready").length, resourceCap, providerHeadroom: config.concurrency,
       integrationBacklog: 0, running: 0, minutesLeftAfterReserve: (shift.deadline - now - reserveMs) / 60000, minTaskMinutes: 5 });
     limit = outcomes.length ? nextLimit(limit, cap, outcomes) : Math.min(limit, cap);

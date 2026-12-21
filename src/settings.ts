@@ -4,22 +4,13 @@ import { join } from "node:path";
 import { command, ensureDirectory, read, save, registerSecret } from "./runtime.js";
 import { stateDirectory } from "./workspaces.js";
 
-export type Provider = "codex" | "claude" | "tirion" | "ollama";
-export type AgentProfile = { provider: Provider; model?: string; effort?: string; profile?: string; permission?: "full" | "restricted" };
+export type Provider = "codex" | "claude" | "ollama";
+export type AgentProfile = { provider: Provider; model?: string; effort?: string; permission?: "full" | "restricted" };
 export type RoleProfiles = Partial<Record<"planner" | "worker" | "reviewer", AgentProfile>>;
 export type Settings = { profiles?: RoleProfiles; provider: Provider; model?: string; hours: number; concurrency: number; zoteroLibrary?: string };
 export type Detection = { provider: Provider; available: boolean; detail: string; models?: string[] };
 
-export async function inspectTirionProfile(profile: string) {
-  if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(profile)) throw new Error("Invalid Tirion profile");
-  const result = await command(["tirion", "providers", "show", profile], process.cwd(), 5000).catch(() => null);
-  return {
-    available: result?.code === 0 && /status\s+\+ ok/.test(result.output),
-    models: [...new Set([...((result?.output ?? "").matchAll(/^\s+- (\S+) [—–]/gm))].map(match => match[1]))]
-  };
-}
-
-const names: Provider[] = ["codex", "claude", "tirion", "ollama"];
+const names: Provider[] = ["codex", "claude", "ollama"];
 export async function detectProviders(): Promise<Detection[]> {
   return Promise.all(names.map(async provider => {
     const check = await command([provider === "claude" ? "claude" : provider, "--version"], process.cwd(), 5000).catch(() => null);
@@ -28,15 +19,10 @@ export async function detectProviders(): Promise<Detection[]> {
       const auth = await command(provider === "codex" ? ["codex", "login", "status"] : ["claude", "auth", "status"], process.cwd(), 5000).catch(() => null);
       return { provider, available: auth?.code === 0, detail: auth?.code === 0 ? "authenticated" : "sign in required" };
     }
-    if (provider === "tirion") {
-      const auth = await command(["tirion", "providers", "list"], process.cwd(), 5000).catch(() => null);
-      return { provider, available: auth?.code === 0 && /\+ ok/.test(auth.output), detail: auth?.code === 0 && /\+ ok/.test(auth.output) ? "configured" : "configure a Tirion provider" };
-    }
     const models = await command(["ollama", "list"], process.cwd(), 5000).catch(() => null);
     const names = models?.code === 0 ? models.output.trim().split("\n").slice(1).map(line => line.split(/\s+/)[0]).filter(Boolean) : [];
-    const tirion = await command(["tirion", "providers", "list"], process.cwd(), 5000).catch(() => null);
-    const ready = names.length > 0 && tirion?.code === 0 && /ollama\s+\+ ok/.test(tirion.output);
-    return { provider, available: ready, detail: ready ? names.join(", ") : "Ollama model and Tirion Ollama provider required", models: names };
+    const ready = names.length > 0;
+    return { provider, available: ready, detail: ready ? names.join(", ") : "No Ollama models installed", models: names };
   }));
 }
 

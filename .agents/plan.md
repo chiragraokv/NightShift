@@ -6,7 +6,7 @@ The CLI and local dashboard use the same launcher. The launcher pins the source 
 
 The Omega adapter uses the Omega journal store to record started and successful activities in each run's omega.json. Night Shift supplies stable activity keys, wraps clock reads and other replayable operations, and reuses the successful result when execution reaches that key again. Started activities may run again. Process claims and idempotent worktree and integration operations handle external side effects separately. The journal does not choose tasks, enforce approvals, or validate results.
 
-Night Shift builds repository evidence, requests a delta, validates and applies it, sizes the swarm, assigns independent tasks, runs approved verification, requests review, integrates accepted commits, and renders reports from observed outcomes. Omega also runs the lead model on the legacy direct Ollama route. Codex and Tirion run as child processes through the provider adapter.
+Night Shift builds repository evidence, requests a delta, validates and applies it, sizes the swarm, assigns independent tasks, runs approved verification, requests review, integrates accepted commits, and renders reports from observed outcomes. Omega also runs read-only Ollama model calls. Codex and Claude Code run as child processes through the provider adapter.
 
 ## Instructions by role
 
@@ -20,4 +20,4 @@ Night Shift passes these as invocation instructions to the provider CLI. Provide
 
 ## Acceptance before Phase 9
 
-Run a disposable project with a known arithmetic defect from the dashboard. Select Codex for planning and Tirion with a configured economical model for the worker. Approve the fixture's test explicitly. Check the live runner activity, worker source evidence, independent review, and actual test outcome. Repeat with no approved commands in a second workspace. Check that the report records skipped verification and that switching workspaces preserves separate histories.
+Run a disposable project with a known arithmetic defect from the dashboard. Select an authenticated supported coding runtime for planning and editing. Approve the fixture's test explicitly. Check the live runner activity, worker source evidence, independent review, and actual test outcome. Repeat with no approved commands in a second workspace. Check that the report records skipped verification and that switching workspaces preserves separate histories.

@@ -1,20 +1,24 @@
 import { ensureDirectory, save, Shift } from "./runtime.js";
 import { randomUUID } from "node:crypto";
+import { marked } from "marked";
+import DOMPurify from "isomorphic-dompurify";
 import { discoverCodexModels } from "./codex-metadata.js";
 import { providerTask } from "./providers.js";
-import { homedir } from "node:os";
 import { addWorkspace, listWorkspaces, removeWorkspace, saveWorkspace } from "./workspaces.js";
-import { detectProviders, inspectTirionProfile, loadSettings, saveSettings, type RoleProfiles } from "./settings.js";
-import { launchWorkspace, stopWorkspaceRun } from "./launcher.js";
+import { detectProviders, loadSettings, saveSettings, type RoleProfiles } from "./settings.js";
+import { launchWorkspace, resumeWorkspaceRun, stopWorkspaceRun } from "./launcher.js";
 import { createServer } from "node:http";
-import { readFile, readdir, realpath, stat } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { readFile, readdir, realpath, rm, stat } from "node:fs/promises";
+import { join, resolve, relative } from "node:path";
 
 import { stateDirectory } from "./workspaces.js";
+import { authorizedDirectory } from "./security-paths.js";
 
 const root = resolve(process.env.NIGHT_SHIFT_RUNS ?? join(stateDirectory(), "runs"));
 const web = resolve("web");
 const port = Number(process.env.PORT ?? 4173);
+const resuming = new Set<string>();
+const agendaPending = new Set<string>();
 
 type JsonRecord = Record<string, unknown>;
 
@@ -45,6 +49,21 @@ async function readJsonl<T = JsonRecord>(path: string, limit: number): Promise<T
 
 async function exists(path: string): Promise<boolean> {
   return !!(await stat(path).catch(() => null));
+}
+
+async function markdownArtifacts(dir: string): Promise<string[]> {
+  const files: string[] = [];
+  const visit = async (base: string, depth: number) => {
+    if (depth > 3 || files.length >= 100) return;
+    for (const entry of await readdir(base, { withFileTypes: true }).catch(() => [])) {
+      if (["worktree", "node_modules", ".git"].includes(entry.name)) continue;
+      const path = join(base, entry.name);
+      if (entry.isDirectory()) await visit(path, depth + 1);
+      else if (entry.isFile() && /\.md$/i.test(entry.name)) files.push(relative(dir, path));
+    }
+  };
+  await visit(dir, 0);
+  return files.sort();
 }
 
 function safeId(value: string): boolean {
@@ -117,7 +136,18 @@ async function loadRun(id: string) {
   const lastJournalAt = journal.at(-1)?.at ? String(journal.at(-1)?.at) : null;
   const updated = state?.updatedAt ?? lastEventAt ?? lastJournalAt ?? null;
   const phase = state?.phase ?? (hasReport ? "finished" : hasIncomplete ? "interrupted" : "running");
-  const status = phase === "planning_failed" ? "failed" : hasReport || phase === "finished" ? "complete" : hasIncomplete || phase === "interrupted" || phase === "degraded" ? "interrupted" : "running";
+  const heartbeat = await readJson<{ at: number }>(join(dir, "heartbeat.json"));
+  const stale = heartbeat && Date.now() - heartbeat.at > 15000;
+  const manualStop = await readJson<{ at: number }>(join(dir, "manual-stop.json"));
+  const processInfo = await readJson<{ pid: number; at?: number }>(join(dir, "process.json"));
+  const processArgs = processInfo?.pid ?
+    (await readFile(`/proc/${processInfo.pid}/cmdline`, "utf8").catch(() => "")).split("\0") : [];
+  const supervisorAlive = processArgs.includes("_run") && processArgs.includes(await realpath(dir));
+  const supervisorStarting = Boolean(processInfo?.at && Date.now() - processInfo.at < 10_000 && processArgs[0]);
+  const status = phase === "planning_failed" ? "failed" : hasReport || phase === "finished" ? "complete" :
+    manualStop ? supervisorAlive ? "stopping" : "stopped" :
+    resuming.has(id) || supervisorStarting && !supervisorAlive ? "resuming" :
+    hasIncomplete || phase === "interrupted" || phase === "degraded" || stale || !supervisorAlive ? "interrupted" : "running";
 
   const workspaceRecord = saved?.config?.workspace as JsonRecord | undefined;
   return {
@@ -139,6 +169,7 @@ async function loadRun(id: string) {
     journal,
     hasReport,
     hasIncomplete,
+    markdownFiles: await markdownArtifacts(dir),
     updated
   };
 }
@@ -188,7 +219,7 @@ async function loadAgentWindow(runId: string, agentId: string, requested?: strin
   const finished = [...journal].reverse().find(entry =>
     entry.event === "provider-finished" && (entry.detail as JsonRecord | undefined)?.id === invocation?.id)?.detail as JsonRecord | undefined;
   const observedModel = finished?.observedModel ?? (runner === "codex" ? transcript?.match(/^model: ([^\r\n]+)$/m)?.[1] :
-    transcript?.match(/^tirion: completed .*?, ([\w.-]+), [\d,]+ input/m)?.[1]);
+    null);
 
   if (agentId === "orchestrator") {
     const orchEvents = events.filter(
@@ -271,29 +302,41 @@ const launching = new Set<string>();
 const recentLaunches = new Map<string, { id: string; at: number }>();
 
 createServer(async (req, res) => {
+  res.setHeader("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'");
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("Referrer-Policy", "no-referrer");
   const url = new URL(req.url ?? "/", "http://localhost");
   const path = url.pathname;
 
   try {
+    const host = req.headers.host;
+    if (!host || !["127.0.0.1", "localhost"].includes(new URL(`http://${host}`).hostname)) {
+      sendJson(res, 403, { error: "Local dashboard host required" });
+      return;
+    }
     if (path === "/api/workspaces" && req.method === "GET") {
       sendJson(res, 200, { workspaces: await listWorkspaces(), settings: await loadSettings(), providers: await detectProviders() });
+      return;
+    }
+    const agendaHistory = path.match(/^\/api\/workspaces\/([a-f0-9]{64})\/agenda$/);
+    if (agendaHistory && req.method === "GET") {
+      sendJson(res, 200, await readJson(join(stateDirectory(), "workspaces", agendaHistory[1] + ".agenda.json")) ??
+        { messages: [], choices: [], agenda: null });
       return;
     }
     if (path === "/api/codex-models" && req.method === "GET") {
       sendJson(res, 200, await discoverCodexModels());
       return;
     }
-    if (path === "/api/tirion-profile" && req.method === "GET") {
-      sendJson(res, 200, await inspectTirionProfile(url.searchParams.get("profile") ?? ""));
-      return;
-    }
     if (path === "/api/directories" && req.method === "GET") {
-      const dir = resolve(url.searchParams.get("path") || homedir());
+      const { dir, parent } = await authorizedDirectory(url.searchParams.get("path"));
       const entries = await readdir(dir, { withFileTypes: true });
-      sendJson(res, 200, { dir, parent: resolve(dir, ".."), entries: entries.filter(entry => entry.isDirectory() && !entry.name.startsWith(".")).map(entry => join(dir, entry.name)).sort() });
+      const safe = (await Promise.all(entries.filter(entry => entry.isDirectory() && !entry.name.startsWith("."))
+        .map(async entry => authorizedDirectory(join(dir, entry.name)).then(result => result.dir, () => null)))).filter(Boolean);
+      sendJson(res, 200, { dir, parent, entries: safe.sort() });
       return;
     }
-    if (["/api/agenda", "/api/workspaces", "/api/workspaces/remove", "/api/start", "/api/stop", "/api/settings", "/api/agent-route"].includes(path) && req.method === "POST") {
+    if (["/api/agenda", "/api/workspaces", "/api/workspaces/remove", "/api/start", "/api/stop", "/api/resume", "/api/settings", "/api/agent-route"].includes(path) && req.method === "POST") {
       if (!["127.0.0.1", "localhost"].includes(new URL(`http://${req.headers.host}`).hostname) ||
           req.headers.origin !== `http://${req.headers.host}` || req.headers["content-type"] !== "application/json") {
         sendJson(res, 403, { error: "Use the local dashboard to change settings" });
@@ -313,10 +356,26 @@ createServer(async (req, res) => {
       if (path === "/api/stop") {
         if (typeof body.id !== "string" || !/^[a-f0-9-]{36}$/.test(body.id)) throw new Error("Invalid run ID");
         await stopWorkspaceRun(join(root, body.id));
+        await save(join(root, body.id, "manual-stop.json"), { at: Date.now() });
         sendJson(res, 200, { ok: true });
         return;
       }
+      if (path === "/api/resume") {
+        if (typeof body.id !== "string" || !/^[a-f0-9-]{36}$/.test(body.id)) throw new Error("Invalid run ID");
+        const dir = join(root, body.id);
+        const run = await loadRun(body.id);
+        if (!run || !["interrupted", "stopped"].includes(run.status)) throw new Error("Run cannot be resumed");
+        if (resuming.has(body.id)) throw new Error("Resume already in progress");
+        resuming.add(body.id);
+        try {
+          await resumeWorkspaceRun(dir);
+          await rm(join(dir, "manual-stop.json"), { force: true });
+          sendJson(res, 200, { ok: true });
+        } finally { resuming.delete(body.id); }
+        return;
+      }
       if (path === "/api/workspaces" && typeof body.path === "string") {
+        await authorizedDirectory(body.path);
         sendJson(res, 201, await addWorkspace(body.path));
         return;
       }
@@ -325,13 +384,13 @@ createServer(async (req, res) => {
       for (const role of ["planner", "worker", "reviewer"] as const) {
         const route = body.profiles?.[role];
         if (!route) continue;
-        if (!["codex", "claude", "tirion", "ollama"].includes(route.provider) ||
-            (route.effort && (!["codex", "tirion"].includes(route.provider) || !/^[a-zA-Z0-9_-]{1,40}$/.test(route.effort))) ||
+        if (!["codex", "claude", "ollama"].includes(route.provider) ||
+            (route.effort && (route.provider !== "codex" || !/^[a-zA-Z0-9_-]{1,40}$/.test(route.effort))) ||
             (route.permission && (route.provider !== "codex" || !["full", "restricted"].includes(route.permission)))) throw new Error("Invalid agent route");
-        for (const value of [route.model, route.profile]) {
+        for (const value of [route.model]) {
           if (value !== undefined && (typeof value !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9_./:@+-]{0,127}$/.test(value))) throw new Error("Invalid profile or model name");
         }
-        profiles[role] = { provider: route.provider, model: route.model, profile: route.profile, effort: route.effort, permission: route.permission };
+        profiles[role] = { provider: route.provider, model: route.model, effort: route.effort, permission: route.permission };
       }
       if (path === "/api/agent-route") {
         if (!/^[a-f0-9-]{36}$/.test(body.run) || !/^[a-f0-9]{12}$/.test(body.task) || !profiles.worker) throw new Error("Select a queued task and worker route");
@@ -348,11 +407,7 @@ createServer(async (req, res) => {
           return;
         }
         const route = profiles.worker;
-        if (route.provider === "tirion") {
-          const selected = route.profile && await inspectTirionProfile(route.profile);
-          if (!selected || !selected.available || !route.model ||
-              (selected.models.length && !selected.models.includes(route.model))) throw new Error("Select an available Tirion profile and model");
-        }
+        if (route.provider === "ollama") throw new Error("Ollama cannot execute editing tasks");
         const agentDir = join(dir, "agents", body.task);
         await ensureDirectory(agentDir);
         await save(join(agentDir, "route.json"), route);
@@ -374,6 +429,19 @@ createServer(async (req, res) => {
             ["user", "assistant"].includes(message.role ?? "") && typeof message.text === "string" && message.text.length <= 4000)) {
           throw new Error("Invalid agenda conversation");
         }
+        if (agendaPending.has(workspace.id)) {
+          sendJson(res, 409, { error: "Planner reply is already in progress" });
+          return;
+        }
+        const historyPath = join(stateDirectory(), "workspaces", workspace.id + ".agenda.json");
+        const history = await readJson<{ messages: Array<{ role: string; text: string }>; choices: string[] }>(historyPath);
+        const previous = history?.messages ?? [];
+        const messages = body.messages as Array<{ role: string; text: string }>;
+        if (JSON.stringify(messages.slice(0, -1)) !== JSON.stringify(previous.slice(-18)) ||
+            messages.at(-1)?.role !== "user") throw new Error("Planner history changed. Reload the workspace and retry.");
+        agendaPending.add(workspace.id);
+        await save(historyPath, { messages, choices: [], agenda: null });
+        try {
         const route = profiles.planner ?? workspace.profiles?.planner ?? settings.profiles?.planner;
         if (route && route.provider !== "codex") throw new Error("Agenda chat currently requires a Codex planner");
         const dir = join(stateDirectory(), "agenda", randomUUID());
@@ -384,18 +452,28 @@ createServer(async (req, res) => {
           "Ask one clarifying question per turn. Offer distinct choices when helpful and allow free text.",
           "Return only JSON with message (string), choices (array of up to four strings), and agenda (string or null).",
           "Set agenda only when requirements are clear. Do not edit files or run project commands.",
-          JSON.stringify(body.messages)
+          JSON.stringify(messages)
         ].join("\n"), "read-only", route);
         const parsed = JSON.parse(reply.trim().replace(/^\x60\x60\x60(?:json)?\s*|\s*\x60\x60\x60$/g, ""));
         if (typeof parsed.message !== "string" || !Array.isArray(parsed.choices) ||
           !parsed.choices.every((choice: unknown) => typeof choice === "string") ||
           !(parsed.agenda === null || typeof parsed.agenda === "string")) throw new Error("Invalid planner reply. Try sending the message again.");
+        await save(historyPath, { messages: [...messages, { role: "assistant", text: parsed.message }],
+          choices: parsed.choices, agenda: parsed.agenda });
         sendJson(res, 200, parsed);
+        } catch (error) {
+          await save(historyPath, history ?? { messages: [], choices: [], agenda: null });
+          throw error;
+        } finally { agendaPending.delete(workspace.id); }
         return;
       }
       if (typeof body.agenda !== "string" || !body.agenda.trim() || !["auto", "dev", "research"].includes(body.mode) ||
           !Number.isFinite(body.hours) || body.hours <= 0 || body.hours > 72 ||
           !Number.isInteger(body.concurrency) || body.concurrency < 1 || body.concurrency > 8 ||
+          (body.outputDirectory !== undefined && (typeof body.outputDirectory !== "string" ||
+            !/^(?!\/)(?!.*(?:^|\/)\.\.(?:\/|$))[a-zA-Z0-9._/-]+$/.test(body.outputDirectory))) ||
+          (body.sonarProject !== undefined && (typeof body.sonarProject !== "string" || body.sonarProject.length > 200)) ||
+          (body.debug !== undefined && typeof body.debug !== "boolean") ||
           !Array.isArray(body.allowlist) || !body.allowlist.every((argv: unknown) =>
             Array.isArray(argv) && argv.length > 0 && argv.every(arg => typeof arg === "string" && arg.length > 0))) {
         throw new Error("Invalid agenda, mode, duration, concurrency or approved commands");
@@ -407,7 +485,9 @@ createServer(async (req, res) => {
       launching.add(workspace.id);
       try {
         Object.assign(workspace, { agenda: body.agenda, mode: body.mode, hours: body.hours,
-          concurrency: body.concurrency, allowlist: body.allowlist, profiles });
+          concurrency: body.concurrency, allowlist: body.allowlist, profiles,
+          outputDirectory: body.outputDirectory || ".night_shift",
+          sonarProject: body.sonarProject || undefined, debug: body.debug ?? false });
         if (path === "/api/workspaces") {
           await saveWorkspace(workspace);
           sendJson(res, 200, workspace);
@@ -429,11 +509,24 @@ createServer(async (req, res) => {
       sendJson(res, 200, await listRuns());
       return;
     }
-    const artifact = path.match(/^\/api\/runs\/([a-f0-9-]{36})\/output\/(morning\.md|incomplete\.md|report\.json|events\.jsonl|shift\.jsonl|state\.json|tasks\.json)$/);
+    const artifact = path.match(/^\/api\/runs\/([a-f0-9-]{36})\/output\/(.+)$/);
     if (artifact && req.method === "GET") {
-      const content = await readFile(join(root, artifact[1], artifact[2]), "utf8");
+      const dir = join(root, artifact[1]);
+      const requested = decodeURIComponent(artifact[2]);
+      const available = [...await markdownArtifacts(dir), "report.json", "events.jsonl", "shift.jsonl", "state.json", "tasks.json"];
+      if (!available.includes(requested)) { sendJson(res, 404, { error: "Output not found" }); return; }
+      const content = await readFile(join(dir, requested), "utf8");
       res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8", "X-Content-Type-Options": "nosniff" });
       res.end(content);
+      return;
+    }
+    const markdown = path.match(/^\/api\/runs\/([a-f0-9-]{36})\/markdown\/(.+)$/);
+    if (markdown) {
+      const dir = join(root, markdown[1]);
+      const requested = decodeURIComponent(markdown[2]);
+      if (!(await markdownArtifacts(dir)).includes(requested)) { sendJson(res, 404, { error: "Markdown artifact not found" }); return; }
+      const content = await readFile(join(dir, requested), "utf8");
+      sendJson(res, 200, { html: DOMPurify.sanitize(await marked.parse(content)) });
       return;
     }
 

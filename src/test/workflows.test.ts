@@ -40,10 +40,11 @@ test("both terminal modes produce reports through Omega against a test model", {
       path: "existing", script: "sample.py", paperSnapshot: join(dir, "papers.json"), cpuSeconds: 10 }
   ]) {
     const runs = join(dir, config.mode);
+    const runEnv = { ...env, NIGHT_SHIFT_RUNS: runs };
     const path = join(dir, "config.json");
     await writeFile(path, JSON.stringify({ repo, hours: 0.1, model: "ollama:night-shift-test", ...config }));
     const cli = [process.execPath, resolve("dist/cli.js")];
-    const started = await command([...cli, "start", "--config", path, "--runs", runs], dir, 15_000, env);
+    const started = await command([...cli, "start", "--config", path, "--runs", runs], dir, 15_000, runEnv);
     assert.equal(started.code, 0, started.output);
     const [id] = await readdir(runs);
     const run = join(runs, id);
@@ -51,7 +52,7 @@ test("both terminal modes produce reports through Omega against a test model", {
     assert.match(report, /Evidence summary from test provider/);
     if (config.mode === "research") assert.deepEqual(await read(join(run, "job-result.json")), { code: 0, output: '{"score": 42}\n' });
     const before = await readFile(join(run, "shift.jsonl"), "utf8");
-    const resumed = await command([...cli, "resume", run], dir, 10_000, env);
+    const resumed = await command([...cli, "resume", run], dir, 10_000, runEnv);
     assert.equal(resumed.code, 0, resumed.output);
     const delta = (await readFile(join(run, "shift.jsonl"), "utf8")).slice(before.length);
     assert.match(delta, /replayed/);
