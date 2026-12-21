@@ -9,7 +9,10 @@
     "build": "tsc -p tsconfig.json",
     "prepare": "npm run build",
     "test": "npm run build && node --test dist/test/*.test.js",
-    "start": "node dist/cli.js"
+    "prestart": "npm run build",
+    "predashboard": "npm run build",
+    "start": "node dist/cli.js",
+    "dashboard": "node dist/dashboard.js"
   },
   "dependencies": { "@future-agi/omega-core": "1.7.0" },
   "devDependencies": { "@types/node": "^22.0.0", "typescript": "^5.7.0" }

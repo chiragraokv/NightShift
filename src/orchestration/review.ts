@@ -7,6 +7,6 @@ export function parseReview(output: string): Review {
   if (value.risks.some(risk => !["low", "med", "high"].includes(risk.severity) || !risk.what)) throw new Error("Invalid risk entry");
   return value;
 }
-export function needsHumanReview(review: Review) {
-  return !review.matchesGoal || review.testsWeakened || review.risks.some(risk => risk.severity === "high");
+export function needsHumanReview(review: Review, proposedChange = true) {
+  return !review.matchesGoal || review.testsWeakened || (proposedChange && review.risks.some(risk => risk.severity === "high"));
 }

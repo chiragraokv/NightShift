@@ -8,3 +8,13 @@ test("high-severity review findings require human decision", () => {
   assert.equal(needsHumanReview({ ...review, risks: [] }), false);
   assert.throws(() => parseReview("not JSON"));
 });
+
+test("a verified read-only report can contain serious findings", () => {
+  const review = parseReview(JSON.stringify({
+    matchesGoal: true, unrelatedChanges: [], testsWeakened: false,
+    risks: [{ severity: "high", what: "Existing arithmetic defect", where: "add.mjs:1" }],
+    notes: "Confirmed against the checkout"
+  }));
+  assert.equal(needsHumanReview(review, false), false);
+  assert.equal(needsHumanReview({ ...review, matchesGoal: false }, false), true);
+});

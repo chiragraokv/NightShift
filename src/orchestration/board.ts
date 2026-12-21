@@ -14,6 +14,17 @@ export type PlanDelta = { add: Task[]; update: Array<{ id: string; patch: Partia
 
 export function validateTask(task: Task, allowed: string[][]): string[] {
   const errors: string[] = [];
+  for (const field of ["doneWhen", "predictedPaths", "dependsOn"] as const) {
+    if (!Array.isArray(task[field]) || !task[field].every(value => typeof value === "string")) errors.push(`${field} must be an array of strings`);
+  }
+  if (!Array.isArray(task.verify) || !task.verify.every(check => check && Array.isArray(check.argv) &&
+      check.argv.length && check.argv.every(arg => typeof arg === "string") &&
+      (check.expect === "exit0" || typeof check.expect?.contains === "string"))) {
+    errors.push("verify must be an array of {argv: string[], expect: exit0 or {contains: string}}");
+  }
+  if (typeof task.mayEdit !== "boolean") errors.push("mayEdit must be a boolean");
+  if (!task.budget || !Number.isInteger(task.budget.wallMinutes)) errors.push("budget must include an integer wallMinutes and maxAttempts");
+  if (errors.length) return errors;
   if (!task.id || !task.title || !task.goal || !task.why || !taskKinds.includes(task.kind)) errors.push("identity or purpose missing");
   if (!Number.isFinite(task.estMinutes) || task.estMinutes < 5 || task.estMinutes > 60) errors.push("estimated minutes must be 5–60");
   if (task.mayEdit && task.predictedPaths.length === 0) errors.push("edit task requires predicted paths");
@@ -37,7 +48,15 @@ export function validateDelta(value: unknown, board: Task[], allowed: string[][]
     if (errors.length) throw new Error(`${task.id}: ${errors.join(", ")}`);
   }
   if (board.filter(task => !["integrated", "failed", "abandoned"].includes(task.state)).length + delta.add.length > 12) throw new Error("Too many unfinished tasks");
-  for (const change of delta.update) if (!ids.has(change.id)) throw new Error(`Unknown task ${change.id}`);
+  for (const change of delta.update) {
+    const task = [...board, ...delta.add].find(item => item.id === change.id);
+    if (!task) throw new Error(`Unknown task ${change.id}`);
+    if (!change.patch || typeof change.patch !== "object" || ["id", "state", "attempt", "result", "provider"].some(key => key in change.patch)) {
+      throw new Error(`Invalid patch for ${change.id}`);
+    }
+    const errors = validateTask({ ...task, ...change.patch }, allowed);
+    if (errors.length) throw new Error(`${change.id}: ${errors.join(", ")}`);
+  }
   for (const id of delta.cancel) if (!ids.has(id)) throw new Error(`Unknown task ${id}`);
   return delta as PlanDelta;
 }

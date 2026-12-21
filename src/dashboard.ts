@@ -1,0 +1,440 @@
+import { ensureDirectory, save } from "./runtime.js";
+import { homedir } from "node:os";
+import { addWorkspace, listWorkspaces, saveWorkspace } from "./workspaces.js";
+import { detectProviders, inspectTirionProfile, loadSettings, saveSettings, type RoleProfiles } from "./settings.js";
+import { launchWorkspace } from "./launcher.js";
+import { createServer } from "node:http";
+import { readFile, readdir, stat } from "node:fs/promises";
+import { join, resolve } from "node:path";
+
+import { stateDirectory } from "./workspaces.js";
+
+const root = resolve(process.env.NIGHT_SHIFT_RUNS ?? join(stateDirectory(), "runs"));
+const web = resolve("web");
+const port = Number(process.env.PORT ?? 4173);
+
+type JsonRecord = Record<string, unknown>;
+
+async function readJson<T = JsonRecord>(path: string): Promise<T | null> {
+  try {
+    return JSON.parse(await readFile(path, "utf8")) as T;
+  } catch {
+    return null;
+  }
+}
+
+async function readJsonl<T = JsonRecord>(path: string, limit: number): Promise<T[]> {
+  const raw = await readFile(path, "utf8").catch(() => "");
+  if (!raw.trim()) return [];
+  return raw
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .flatMap(line => {
+      try {
+        return [JSON.parse(line) as T];
+      } catch {
+        return [];
+      }
+    })
+    .slice(-limit);
+}
+
+async function exists(path: string): Promise<boolean> {
+  return !!(await stat(path).catch(() => null));
+}
+
+function safeId(value: string): boolean {
+  return /^[\w.-]+$/.test(value) && !value.includes("..");
+}
+
+async function loadRun(id: string) {
+  if (!safeId(id)) return null;
+  const dir = join(root, id);
+  if (!(await stat(dir).catch(() => null))?.isDirectory()) return null;
+
+  const [saved, state, board, events, journal, hasReport, hasIncomplete] = await Promise.all([
+    readJson<{ config?: JsonRecord; deadline?: number }>(join(dir, "run.json")),
+    readJson<{
+      phase?: string;
+      workspace?: string;
+      provider?: string;
+      limit?: number;
+      ceiling?: number;
+      tasks?: Array<{ id: string; role: string; state: string; commit?: string }>;
+      updatedAt?: string;
+    }>(join(dir, "state.json")),
+    readJson<Array<JsonRecord & { id: string; kind?: string; title?: string; goal?: string; why?: string; state?: string; mayEdit?: boolean; attempt?: number }>>(
+      join(dir, "tasks.json")
+    ),
+    readJsonl<JsonRecord & { t?: number; seq?: number; type?: string; task?: string; worker?: string; data?: JsonRecord }>(
+      join(dir, "events.jsonl"),
+      250
+    ),
+    readJsonl<JsonRecord & { at?: string; event?: string; detail?: unknown }>(
+      join(dir, "shift.jsonl"),
+      200
+    ),
+    exists(join(dir, "morning.md")),
+    exists(join(dir, "incomplete.md"))
+  ]);
+
+  if (!saved?.config && !state) return null;
+
+  const stateTaskMap = new Map((state?.tasks ?? []).map(t => [t.id, t]));
+  const boardTaskMap = new Map((board ?? []).map(t => [t.id, t]));
+  const taskIds = new Set<string>([...stateTaskMap.keys(), ...boardTaskMap.keys()]);
+
+  const tasks = await Promise.all(
+    [...taskIds].map(async taskId => {
+      const b = boardTaskMap.get(taskId);
+      const s = stateTaskMap.get(taskId);
+      const logPath = join(dir, "agents", taskId, "agent.log");
+      const hasLog = await exists(logPath);
+      const logStat = hasLog ? await stat(logPath).catch(() => null) : null;
+      return {
+        id: taskId,
+        role: String(b?.kind ?? s?.role ?? "worker"),
+        title: String(b?.title ?? taskId),
+        goal: String(b?.goal ?? ""),
+        why: String(b?.why ?? ""),
+        state: String(s?.state ?? b?.state ?? "pending"),
+        commit: s?.commit ?? undefined,
+        mayEdit: Boolean(b?.mayEdit),
+        attempt: Number(b?.attempt ?? 1),
+        hasLog,
+        logUpdatedAt: logStat?.mtime.toISOString() ?? null
+      };
+    })
+  );
+
+  const lastPlan = [...events].reverse().find(e => e.type === "planner.plan");
+  const lastSwarm = [...events].reverse().find(e => e.type === "swarm.limit");
+  const lastEventAt = events.at(-1)?.t ? new Date(Number(events.at(-1)?.t)).toISOString() : null;
+  const lastJournalAt = journal.at(-1)?.at ? String(journal.at(-1)?.at) : null;
+  const updated = state?.updatedAt ?? lastEventAt ?? lastJournalAt ?? null;
+  const phase = state?.phase ?? (hasReport ? "finished" : hasIncomplete ? "interrupted" : "running");
+  const status = phase === "planning_failed" ? "failed" : hasReport || phase === "finished" ? "complete" : hasIncomplete || phase === "interrupted" || phase === "degraded" ? "interrupted" : "running";
+
+  const workspaceRecord = saved?.config?.workspace as JsonRecord | undefined;
+  return {
+    id,
+    workspaceId: workspaceRecord?.id ?? null,
+    mode: String(saved?.config?.mode ?? "auto"),
+    workspace: String(state?.workspace ?? workspaceRecord?.name ?? ""),
+    provider: String(state?.provider ?? saved?.config?.provider ?? ""),
+    agenda: String(workspaceRecord?.agenda ?? saved?.config?.agenda ?? saved?.config?.question ?? ""),
+    deadline: saved?.deadline ?? null,
+    phase,
+    status,
+    limit: state?.limit ?? (typeof lastSwarm?.data?.limit === "number" ? lastSwarm.data.limit : null),
+    ceiling: state?.ceiling ?? (typeof lastSwarm?.data?.ceiling === "number" ? lastSwarm.data.ceiling : null),
+    planNotes: typeof lastPlan?.data?.notes === "string" ? lastPlan.data.notes : null,
+    tasks,
+    events,
+    journal,
+    hasReport,
+    hasIncomplete,
+    updated
+  };
+}
+
+async function listRuns() {
+  const names = await readdir(root).catch(() => []);
+  const result = await Promise.all(names.map(loadRun));
+  return result
+    .filter((item): item is NonNullable<typeof item> => Boolean(item))
+    .sort((a, b) => String(b.updated ?? "").localeCompare(String(a.updated ?? "")));
+}
+
+async function loadAgentWindow(runId: string, agentId: string, requested?: string | null) {
+  if (!safeId(runId) || !safeId(agentId)) return null;
+  const dir = join(root, runId);
+  if (!(await stat(dir).catch(() => null))?.isDirectory()) return null;
+
+  const [events, journal, board, state] = await Promise.all([
+    readJsonl<JsonRecord & { t?: number; seq?: number; type?: string; task?: string; worker?: string; data?: JsonRecord }>(
+      join(dir, "events.jsonl"),
+      500
+    ),
+    readJsonl<JsonRecord & { at?: string; event?: string; detail?: unknown }>(
+      join(dir, "shift.jsonl"),
+      300
+    ),
+    readJson<Array<JsonRecord & { id: string; kind?: string; title?: string; goal?: string; why?: string; state?: string }>>(
+      join(dir, "tasks.json")
+    ),
+    readJson<{ tasks?: Array<{ id: string; role: string; state: string; commit?: string }>; phase?: string }>(
+      join(dir, "state.json")
+    )
+  ]);
+
+  const invocations = [...journal].reverse().filter(entry => {
+    if (entry.event !== "provider-started") return false;
+    const detail = entry.detail as JsonRecord | undefined;
+    const id = String(detail?.id ?? "");
+    return agentId === "orchestrator" ? /:lead(?:-retry)?$/.test(id) : id === `task-${agentId}` || id === `review-${agentId}`;
+  }).map(entry => entry.detail as JsonRecord);
+  const invocation = invocations.find(item => item.id === requested) ??
+    invocations.find(item => String(item.id).startsWith("task-")) ?? invocations[0];
+  const invocationDir = invocation ? join(dir, "workers", String(invocation.id).replace(/[^a-zA-Z0-9_-]/g, "_")) : null;
+  const prompt = invocationDir ? await readFile(join(invocationDir, "prompt.txt"), "utf8").catch(() => null) : null;
+  const runner = invocation?.provider ?? null;
+  const transcript = invocationDir ? await readFile(join(invocationDir, "stdout.log"), "utf8").catch(() => null) : null;
+  const finished = [...journal].reverse().find(entry =>
+    entry.event === "provider-finished" && (entry.detail as JsonRecord | undefined)?.id === invocation?.id)?.detail as JsonRecord | undefined;
+  const observedModel = finished?.observedModel ?? (runner === "codex" ? transcript?.match(/^model: ([^\r\n]+)$/m)?.[1] :
+    transcript?.match(/^tirion: completed .*?, ([\w.-]+), [\d,]+ input/m)?.[1]);
+
+  if (agentId === "orchestrator") {
+    const orchEvents = events.filter(
+      e =>
+        !e.task &&
+        !e.worker ||
+        ["planner.plan", "planner.skipped", "swarm.limit", "run.started", "run.finished", "provider.error", "integrate.result"].includes(String(e.type ?? ""))
+    );
+    const orchJournal = journal.filter(j => {
+      const d = typeof j.detail === "string" ? j.detail : JSON.stringify(j.detail ?? "");
+      return /tick:|init:|review-|literature-search|source-status|integrate-|planner/i.test(d);
+    });
+    const lastPlan = [...events].reverse().find(e => e.type === "planner.plan");
+    return {
+      id: "orchestrator", runner, prompt, invocation, observedModel, invocations,
+      role: "orchestrator",
+      title: "Orchestrator (Lead)",
+      state: state?.phase ?? "running",
+      goal: typeof lastPlan?.data?.notes === "string" ? lastPlan.data.notes : "Coordinating planning ticks, swarm capacity, and integration.",
+      log: transcript ?? orchEvents
+        .slice(-100)
+        .map(e => `[${e.t ? new Date(Number(e.t)).toLocaleTimeString() : "--:--:--"}] ${e.type}: ${JSON.stringify(e.data ?? {})}`)
+        .join("\n"),
+      logSource: "events.jsonl",
+      events: orchEvents.slice(-120),
+      journal: orchJournal.slice(-80)
+    };
+  }
+
+  const logPath = join(dir, "agents", agentId, "agent.log");
+  const logText = await readFile(logPath, "utf8").catch(() => null);
+  const taskBoard = (board ?? []).find(t => t.id === agentId);
+  const taskState = (state?.tasks ?? []).find(t => t.id === agentId);
+  const agentEvents = events.filter(e => e.task === agentId || e.worker === agentId);
+  const agentJournal = journal.filter(j => {
+    const d = typeof j.detail === "string" ? j.detail : JSON.stringify(j.detail ?? "");
+    return d.includes(agentId);
+  });
+
+  return {
+    id: agentId, runner, prompt, invocation, observedModel, invocations,
+    role: String(taskBoard?.kind ?? taskState?.role ?? "worker"),
+    title: String(taskBoard?.title ?? agentId),
+    state: String(taskState?.state === "pending" && agentEvents.some(event => event.type === "worker.started") ? "running" : taskState?.state ?? taskBoard?.state ?? "pending"),
+    goal: String(taskBoard?.goal ?? ""),
+    commit: taskState?.commit ?? null,
+    log: requested && transcript ? transcript : logText,
+    logSource: logText !== null ? `agents/${agentId}/agent.log` : null,
+    events: agentEvents.slice(-120),
+    journal: agentJournal.slice(-80)
+  };
+}
+
+async function fingerprint(): Promise<string> {
+  const names = await readdir(root).catch(() => []);
+  const parts: string[] = [];
+  for (const name of names.sort()) {
+    if (!safeId(name)) continue;
+    const dir = join(root, name);
+    for (const rel of ["state.json", "tasks.json", "events.jsonl", "shift.jsonl", "morning.md", "incomplete.md"]) {
+      const s = await stat(join(dir, rel)).catch(() => null);
+      if (s) parts.push(`${name}/${rel}:${s.mtimeMs}:${s.size}`);
+    }
+    const agentsDir = join(dir, "agents");
+    const agents = await readdir(agentsDir).catch(() => []);
+    for (const a of agents.sort()) {
+      const s = await stat(join(agentsDir, a, "agent.log")).catch(() => null);
+      if (s) parts.push(`${name}/agents/${a}:${s.mtimeMs}:${s.size}`);
+    }
+  }
+  return parts.join("|");
+}
+
+function sendJson(res: import("node:http").ServerResponse, status: number, payload: unknown) {
+  res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+  res.end(JSON.stringify(payload));
+}
+
+const launching = new Set<string>();
+const recentLaunches = new Map<string, { id: string; at: number }>();
+
+createServer(async (req, res) => {
+  const url = new URL(req.url ?? "/", "http://localhost");
+  const path = url.pathname;
+
+  try {
+    if (path === "/api/workspaces" && req.method === "GET") {
+      sendJson(res, 200, { workspaces: await listWorkspaces(), settings: await loadSettings(), providers: await detectProviders() });
+      return;
+    }
+    if (path === "/api/tirion-profile" && req.method === "GET") {
+      sendJson(res, 200, await inspectTirionProfile(url.searchParams.get("profile") ?? ""));
+      return;
+    }
+    if (path === "/api/directories" && req.method === "GET") {
+      const dir = resolve(url.searchParams.get("path") || homedir());
+      const entries = await readdir(dir, { withFileTypes: true });
+      sendJson(res, 200, { dir, parent: resolve(dir, ".."), entries: entries.filter(entry => entry.isDirectory() && !entry.name.startsWith(".")).map(entry => join(dir, entry.name)).sort() });
+      return;
+    }
+    if (["/api/workspaces", "/api/start", "/api/settings", "/api/agent-route"].includes(path) && req.method === "POST") {
+      if (!["127.0.0.1", "localhost"].includes(new URL(`http://${req.headers.host}`).hostname) ||
+          req.headers.origin !== `http://${req.headers.host}` || req.headers["content-type"] !== "application/json") {
+        sendJson(res, 403, { error: "Use the local dashboard to change settings" });
+        return;
+      }
+      let raw = "";
+      for await (const chunk of req) {
+        raw += chunk;
+        if (raw.length > 65_536) throw new Error("Request too large");
+      }
+      const body = JSON.parse(raw);
+      if (path === "/api/workspaces" && typeof body.path === "string") {
+        sendJson(res, 201, await addWorkspace(body.path));
+        return;
+      }
+      const settings = await loadSettings() ?? { provider: "codex" as const, hours: 1, concurrency: 2 };
+      const profiles: RoleProfiles = {};
+      for (const role of ["planner", "worker", "reviewer"] as const) {
+        const route = body.profiles?.[role];
+        if (!route) continue;
+        if (!["codex", "claude", "tirion", "ollama"].includes(route.provider) ||
+            (route.effort && (!["codex", "tirion"].includes(route.provider) || !["low", "medium", "high"].includes(route.effort)))) throw new Error("Invalid agent route");
+        for (const value of [route.model, route.profile]) {
+          if (value !== undefined && (typeof value !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9_./:@+-]{0,127}$/.test(value))) throw new Error("Invalid profile or model name");
+        }
+        profiles[role] = { provider: route.provider, model: route.model, profile: route.profile, effort: route.effort };
+      }
+      if (path === "/api/agent-route") {
+        if (!/^[a-f0-9-]{36}$/.test(body.run) || !/^[a-f0-9]{12}$/.test(body.task) || !profiles.worker) throw new Error("Select a queued task and worker route");
+        const dir = join(root, body.run);
+        const [board, state, events] = await Promise.all([
+          readJson<Array<{ id: string; state: string }>>(join(dir, "tasks.json")),
+          readJson<{ phase: string }>(join(dir, "state.json")),
+          readJsonl<{ task?: string; type?: string }>(join(dir, "events.jsonl"), 500)
+        ]);
+        if (!["planning", "working"].includes(state?.phase ?? "") ||
+            !board?.some(task => task.id === body.task && task.state === "ready") ||
+            events.some(event => event.task === body.task && event.type === "worker.started")) {
+          sendJson(res, 409, { error: "This task has already started or is no longer queued" });
+          return;
+        }
+        const route = profiles.worker;
+        if (route.provider === "tirion") {
+          const selected = route.profile && await inspectTirionProfile(route.profile);
+          if (!selected || !selected.available || !route.model ||
+              (selected.models.length && !selected.models.includes(route.model))) throw new Error("Select an available Tirion profile and model");
+        }
+        const agentDir = join(dir, "agents", body.task);
+        await ensureDirectory(agentDir);
+        await save(join(agentDir, "route.json"), route);
+        sendJson(res, 200, { ok: true });
+        return;
+      }
+      if (path === "/api/settings") {
+        if (!Number.isFinite(body.hours) || body.hours <= 0 || body.hours > 72 ||
+            !Number.isInteger(body.concurrency) || body.concurrency < 1 || body.concurrency > 8) throw new Error("Invalid duration or concurrency");
+        await saveSettings({ ...settings, profiles, hours: body.hours, concurrency: body.concurrency });
+        sendJson(res, 200, { ok: true });
+        return;
+      }
+      const workspace = (await listWorkspaces()).find(item => item.id === body.id);
+      if (!workspace) throw new Error("Workspace not found");
+      if (typeof body.agenda !== "string" || !body.agenda.trim() || !["auto", "dev", "research"].includes(body.mode) ||
+          !Number.isFinite(body.hours) || body.hours <= 0 || body.hours > 72 ||
+          !Number.isInteger(body.concurrency) || body.concurrency < 1 || body.concurrency > 8 ||
+          !Array.isArray(body.allowlist) || !body.allowlist.every((argv: unknown) =>
+            Array.isArray(argv) && argv.length > 0 && argv.every(arg => typeof arg === "string" && arg.length > 0))) {
+        throw new Error("Invalid agenda, mode, duration, concurrency or approved commands");
+      }
+      if (launching.has(workspace.id)) {
+        sendJson(res, 409, { error: "Launch already in progress" });
+        return;
+      }
+      launching.add(workspace.id);
+      try {
+        Object.assign(workspace, { agenda: body.agenda, mode: body.mode, hours: body.hours,
+          concurrency: body.concurrency, allowlist: body.allowlist, profiles });
+        if (path === "/api/workspaces") {
+          await saveWorkspace(workspace);
+          sendJson(res, 200, workspace);
+        } else {
+          const recent = recentLaunches.get(workspace.id);
+          if (recent && Date.now() - recent.at < 3000) {
+            sendJson(res, 200, { id: recent.id });
+            return;
+          }
+          const run = await launchWorkspace(workspace, settings, root);
+          const id = run.split("/").at(-1)!;
+          recentLaunches.set(workspace.id, { id, at: Date.now() });
+          sendJson(res, 201, { id });
+        }
+      } finally { launching.delete(workspace.id); }
+      return;
+    }
+    if (path === "/api/runs") {
+      sendJson(res, 200, await listRuns());
+      return;
+    }
+
+    const agentMatch = path.match(/^\/api\/runs\/([\w.-]+)\/agent\/([\w.-]+)$/);
+    if (agentMatch) {
+      const data = await loadAgentWindow(agentMatch[1], agentMatch[2], url.searchParams.get("invocation"));
+      if (!data) {
+        sendJson(res, 404, { error: "Agent window not found" });
+        return;
+      }
+      sendJson(res, 200, data);
+      return;
+    }
+
+    if (path === "/api/stream") {
+      res.writeHead(200, {
+        "Content-Type": "text/event-stream",
+        "Cache-Control": "no-store",
+        Connection: "keep-alive"
+      });
+      res.write(`event: connected\ndata: ${JSON.stringify({ ok: true })}\n\n`);
+      let lastFp = await fingerprint();
+      const timer = setInterval(async () => {
+        try {
+          const nextFp = await fingerprint();
+          if (nextFp !== lastFp) {
+            lastFp = nextFp;
+            res.write(`event: update\ndata: ${JSON.stringify({ at: Date.now() })}\n\n`);
+          } else {
+            res.write(`: heartbeat\n\n`);
+          }
+        } catch {
+          // keep stream alive on transient fs errors
+        }
+      }, 1500);
+      req.on("close", () => clearInterval(timer));
+      return;
+    }
+
+    const file = path === "/" ? "index.html" : path.slice(1);
+    if (!["index.html", "app.js", "style.css"].includes(file)) {
+      res.writeHead(404);
+      res.end();
+      return;
+    }
+    const body = await readFile(join(web, file));
+    res.writeHead(200, {
+      "Content-Type": file.endsWith(".js") ? "text/javascript" : file.endsWith(".css") ? "text/css" : "text/html",
+      "Cache-Control": "no-store"
+    });
+    res.end(body);
+  } catch (error) {
+    if (!res.headersSent) sendJson(res, 400, { error: String(error) });
+    else res.end();
+  }
+}).listen(port, "127.0.0.1", () => console.log(`Night Shift dashboard: http://127.0.0.1:${port}`));

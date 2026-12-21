@@ -5,8 +5,19 @@ import { command, ensureDirectory, read, save, registerSecret } from "./runtime.
 import { stateDirectory } from "./workspaces.js";
 
 export type Provider = "codex" | "claude" | "tirion" | "ollama";
-export type Settings = { provider: Provider; model?: string; hours: number; concurrency: number; zoteroLibrary?: string };
+export type AgentProfile = { provider: Provider; model?: string; effort?: "low" | "medium" | "high"; profile?: string };
+export type RoleProfiles = Partial<Record<"planner" | "worker" | "reviewer", AgentProfile>>;
+export type Settings = { profiles?: RoleProfiles; provider: Provider; model?: string; hours: number; concurrency: number; zoteroLibrary?: string };
 export type Detection = { provider: Provider; available: boolean; detail: string; models?: string[] };
+
+export async function inspectTirionProfile(profile: string) {
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(profile)) throw new Error("Invalid Tirion profile");
+  const result = await command(["tirion", "providers", "show", profile], process.cwd(), 5000).catch(() => null);
+  return {
+    available: result?.code === 0 && /status\s+\+ ok/.test(result.output),
+    models: [...new Set([...((result?.output ?? "").matchAll(/^\s+- (\S+) [—–]/gm))].map(match => match[1]))]
+  };
+}
 
 const names: Provider[] = ["codex", "claude", "tirion", "ollama"];
 export async function detectProviders(): Promise<Detection[]> {
