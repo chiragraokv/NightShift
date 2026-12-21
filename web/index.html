@@ -16,7 +16,7 @@
       <nav>
         <a class="active" href="#overview">OVERVIEW</a>
         <a href="#agents">AGENTS</a>
-        <a href="#activity">TIRION WINDOW</a>
+        <a href="#activity">AGENT OUTPUT</a>
       </nav>
       <div class="top-status">
         <span class="pulse"></span>
@@ -24,14 +24,47 @@
       </div>
     </header>
 
+    <div class="workspace-layout">
+    <aside class="workspace-sidebar">
+      <details open><summary>Workspaces</summary>
+        <div id="workspace-list"></div>
+        <label>Repository directory <input id="workspace-path" placeholder="/path/to/project"></label>
+        <button id="browse-workspaces" type="button">Browse</button>
+        <button id="add-workspace" type="button">Add workspace</button>
+        <div id="directory-list"></div>
+      </details>
+    </aside>
     <main id="overview">
+      <details id="workspace-controls">
+        <summary>Workspace launch settings</summary>
+        <form id="workspace-form">
+          <label>Agenda <input name="agenda" required></label>
+          <label>Mode <select name="mode"><option>auto</option><option>dev</option><option>research</option></select></label>
+          <label>Hours <input name="hours" type="number" min="0.03" max="72" step="any" required></label>
+          <label>Concurrency <input name="concurrency" type="number" min="1" max="8" required></label>
+          <label>Approved commands (JSON argument arrays) <textarea name="allowlist" rows="2"></textarea></label>
+          <div id="workspace-profiles"></div>
+          <button type="submit" value="save">Save workspace</button>
+          <button type="submit" value="start">Start Night Shift</button>
+        </form>
+      </details>
+      <details><summary>Settings</summary>
+        <form id="global-settings">
+          <div id="provider-diagnostics"></div>
+          <label>Default hours <input name="hours" type="number" min="0.03" max="72" step="any" required></label>
+          <label>Default concurrency <input name="concurrency" type="number" min="1" max="8" required></label>
+          <div id="global-profiles"></div>
+          <button type="submit">Save global role defaults</button>
+        </form>
+      </details>
+      <p id="workspace-message" role="status"></p>
       <div class="eyebrow">$ night-shift --status live<span class="cursor">_</span></div>
 
       <section class="hero">
         <div>
           <div class="kicker">OVERNIGHT WORKSPACE / COMMAND CENTER</div>
           <h1>Keep the work<br><em>moving.</em></h1>
-          <p>Dynamic agent windows driven by the orchestrator. Click any spawned agent—or the orchestrator itself—to inspect its live Tirion window.</p>
+          <p>Dynamic agent windows driven by the orchestrator. Click any spawned agent—or the orchestrator itself—to inspect its live output.</p>
           <div class="hero-actions">
             <span class="live-tag"><span class="pulse"></span><span id="shift-status">AWAITING SHIFT</span></span>
             <span id="run-meta">No run selected</span>
@@ -122,7 +155,7 @@
       <section id="activity" class="activity-section">
         <div class="section-heading">
           <div>
-            <span class="section-index">04 / TIRION WINDOW</span>
+            <span class="section-index">04 / AGENT OUTPUT</span>
             <h2>Live feed<span class="green">.</span></h2>
           </div>
           <span class="section-note" id="feed-mode">SSE LIVE</span>
@@ -131,16 +164,21 @@
         <div class="feed-panel">
           <div class="panel-top">
             <span class="terminal-dots"><i></i><i></i><i></i></span>
-            <span id="tirion-title">orchestrator / tirion window</span>
+            <span id="tirion-title">Orchestrator output</span>
             <span class="panel-indicator" id="tirion-source">● STREAMING</span>
           </div>
           <div class="window-tabs" id="window-tabs" role="tablist" aria-label="Select agent window"></div>
+          <label>Invocation <select id="agent-invocation"></select></label>
           <div class="tirion-meta" id="tirion-meta"></div>
+          <details id="queued-agent-settings" hidden><summary>Queued worker settings</summary>
+            <form id="queued-agent-form"><div id="queued-agent-profiles"></div><button type="submit">Apply worker settings</button></form>
+          </details>
           <pre id="tirion-log" class="tirion-log" aria-live="polite"></pre>
           <div id="feed" class="feed"></div>
         </div>
       </section>
     </main>
+    </div>
 
     <footer>
       <span>NIGHT SHIFT / command center</span>

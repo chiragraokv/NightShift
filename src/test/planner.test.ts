@@ -10,3 +10,18 @@ test("planner output gets a stable id and rejects unapproved verification", () =
   assert.equal(first.add[0].state, "ready");
   assert.throws(() => parsePlan(output, "run-1", 0, [], []), /not approved/);
 });
+
+test("planner identifies wrong field types from the captured failure", () => {
+  const payload = {
+    add: [{
+      kind: "dev.consistency", title: "Inspect setup", why: "Find drift", goal: "Compare files",
+      doneWhen: "Cite the files", verify: "Read the README", predictedPaths: [],
+      mayEdit: false, dependsOn: [], estMinutes: 5, impact: 2, confidence: 4,
+      budget: { wallMinutes: 5, maxAttempts: 2 }
+    }],
+    update: [], cancel: [], notes: "", reportHints: []
+  };
+  assert.throws(() => parsePlan(JSON.stringify(payload), "run", 0, [], []),
+    /doneWhen must be an array of strings.*verify must be an array/);
+  assert.equal(parsePlan(JSON.stringify({ ...payload, add: [] }), "run", 0, [], []).add.length, 0);
+});

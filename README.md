@@ -6,6 +6,40 @@ Run `npm run dashboard` from the Night Shift checkout, then open `http://127.0.0
 
 Night Shift is a terminal app for overnight repository maintenance and research experiments. Install it in its own folder, then point it at a local checkout of the project you want to work on. Omega runs the agents and saves completed steps. Tirion writes proposed changes in a separate Git worktree. A human reviews and merges any pull request.
 
+## Dashboard quick start
+
+Install dependencies with Node 24 and run `npm run dashboard`. Open
+`http://127.0.0.1:4173`. Use **Workspaces** to browse to a local Git
+checkout or enter its path. Select the project, set an agenda, and
+choose the mode, duration, and concurrency. The dashboard reads
+`~/.nightshift/runs` by default. Set `NIGHT_SHIFT_HOME` to isolate
+workspaces and runs, or `NIGHT_SHIFT_RUNS` to override the dashboard's
+run directory.
+
+Use **Settings** to set global role defaults and inspect provider
+availability. The workspace form can override each role. Choose Codex
+with a planning model and effort, then Tirion with a configured
+provider profile and a compatible worker model. For instance, check
+`tirion providers show chatgpt` before selecting the authenticated
+`chatgpt` profile and an OpenAI model from its list. Leave effort empty to
+use the runner default. Review inherits the planner route when no
+reviewer override is set.
+
+For a first run, enter a read-only agenda such as “Compare the setup
+commands in README.md with package.json and cite the relevant lines.”
+Leave approved commands as `[]` and select **Start Night Shift**. Watch
+the planner and assigned agent cards, then select a card to see its
+runner, instructions, activity, and output. A successful investigation
+names the files examined and records skipped verification when nothing
+was approved. For code changes, approve the exact test argument array
+first, for example `[["npm","test"]]`.
+
+Open the run's `morning.md` for results, `events.jsonl` for decisions,
+`shift.jsonl` for provider and execution activity, and
+`workers/*/stdout.log` for transcripts. A `planning_failed` status
+means the planner response failed validation after retry. See
+[orchestration and prompts](.agents/plan.md) for the implementation.
+
 ## Saved workspace shifts (2.2)
 
 Install with Node 24, Git, and util-linux (`flock` and `prlimit`):

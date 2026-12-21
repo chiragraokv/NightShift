@@ -7,6 +7,7 @@ import { parseArgs } from "node:util";
 import { spawn } from "node:child_process";
 import { ensureDirectory, log, read, save, saveText, Shift } from "./runtime.js";
 import { git } from "./edit.js";
+import { launchWorkspace } from "./launcher.js";
 import { supervise } from "./job.js";
 import { dev, research, type Config } from "./workflows.js";
 import { autonomous, type AutonomousConfig } from "./autonomous.js";
@@ -67,7 +68,7 @@ async function setup(previous?: Settings): Promise<Settings> {
     const hours = Number(await rl.question(`Default hours [${previous?.hours ?? 7}]: `) || previous?.hours || 7);
     const concurrency = Number(await rl.question(`Concurrent agents [${previous?.concurrency ?? 3}]: `) || previous?.concurrency || 3);
     if (!Number.isFinite(hours) || hours <= 0 || !Number.isSafeInteger(concurrency) || concurrency < 1 || concurrency > 8) throw new Error("Invalid hours or concurrency");
-    const settings: Settings = { provider: provider.provider, model, hours, concurrency, zoteroLibrary };
+    const settings: Settings = { ...previous, provider: provider.provider, model, hours, concurrency, zoteroLibrary };
     await saveSettings(settings);
     return settings;
   } finally { rl.close(); }
@@ -168,7 +169,7 @@ async function execute(dir: string) {
   const saved = await read<Saved>(join(dir, "run.json"));
   if (!saved) throw new Error("Run does not exist");
   const currentState = await read<{ phase?: string }>(join(dir, "state.json"));
-  if (currentState?.phase === "finished" && await readFile(join(dir, "morning.md"), "utf8").then(() => true, () => false)) {
+  if (["finished", "planning_failed"].includes(currentState?.phase ?? "") && await readFile(join(dir, "morning.md"), "utf8").then(() => true, () => false)) {
     console.log(join(dir, "morning.md"));
     return;
   }
@@ -225,24 +226,7 @@ async function start(config: Config, runs: string) {
 }
 
 async function startWorkspace(workspace: Workspace, settings: Settings) {
-  const provider = workspace.provider ?? settings.provider;
-  const available = (await detectProviders()).find(item => item.provider === provider);
-  if (!available?.available) throw new Error(`Provider ${provider} is unavailable. Choose another in workspace settings.`);
-  const model = provider === "ollama" ? `ollama:${settings.model ?? available.models?.[0]}` : "ollama:qwen2.5:3b";
-  const config: AutonomousConfig = {
-    workspace, provider, mode: workspace.mode ?? "auto", hours: workspace.hours ?? settings.hours,
-    concurrency: workspace.concurrency ?? settings.concurrency, model,
-    zoteroLibrary: settings.zoteroLibrary,
-    revision: await git(workspace.repo, ["rev-parse", "HEAD"])
-  };
-  if (!Number.isFinite(config.hours) || config.hours <= 0 || !Number.isSafeInteger(config.concurrency) || config.concurrency < 1 || config.concurrency > 8) throw new Error("Invalid shift hours or concurrency");
-  const dir = resolve(stateDirectory(), "runs", randomUUID());
-  await ensureDirectory(dir);
-  await save(join(dir, "run.json"), { config, deadline: Date.now() + config.hours * 3_600_000 });
-  const child = spawn(process.execPath, [process.argv[1], "_run", dir], { detached: true, stdio: "ignore" });
-  child.unref();
-  await save(join(dir, "process.json"), { pid: child.pid });
-  console.log(`Shift started: ${dir}`);
+  console.log(`Shift started: ${await launchWorkspace(workspace, settings)}`);
 }
 
 async function runs() {
@@ -301,8 +285,9 @@ async function main() {
         const heartbeat = await read<{ pid: number; at: number }>(join(dir, "heartbeat.json"));
         const health = report === "running" && heartbeat && Date.now() - heartbeat.at > 15000 ? "stale" : report;
         const state = await read<Record<string, unknown>>(join(dir, "state.json"));
-        records.push({ dir, status: health, state: state ?? null, heartbeat: heartbeat ?? null });
-        if (!json) console.log(`${dir}\t${health}`);
+        const status = state?.phase === "planning_failed" ? "planning_failed" : health;
+        records.push({ dir, status, state: state ?? null, heartbeat: heartbeat ?? null });
+        if (!json) console.log(`${dir}\t${status}`);
       }
       if (json) console.log(JSON.stringify(records));
       return;

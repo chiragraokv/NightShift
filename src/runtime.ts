@@ -12,7 +12,7 @@ export function registerSecret(value: string) { if (value.length >= 8) secrets.a
 export function redact(value: string): string {
   let result = value;
   for (const secret of secrets) result = result.split(secret).join("[REDACTED]");
-  for (const key of ["ZOTERO_API_KEY", "WANDB_API_KEY", "GITHUB_TOKEN", "SONAR_TOKEN"]) {
+  for (const key of ["ZOTERO_API_KEY", "WANDB_API_KEY", "GITHUB_TOKEN", "SONAR_TOKEN", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"]) {
     const secret = process.env[key];
     if (secret && secret.length >= 8) result = result.split(secret).join("[REDACTED]");
   }
@@ -68,14 +68,22 @@ export class Shift {
   }
 }
 
-export async function command(argv: string[], cwd: string, ms: number, env = process.env) {
+export async function command(argv: string[], cwd: string, ms: number, env = process.env, onProgress?: (bytes: number, stderrLines: string[]) => void) {
   if (!argv.length) throw new Error("Command is empty");
   return new Promise<{ code: number; output: string }>((resolve, reject) => {
     const child = spawn(argv[0], argv.slice(1), { cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
     let output = "";
-    const collect = (chunk: Buffer) => { output = (output + chunk.toString()).slice(-60_000); };
-    child.stdout.on("data", collect);
-    child.stderr.on("data", collect);
+    let bytes = 0;
+    let stderrPartial = "";
+    const collect = (chunk: Buffer, stderr: boolean) => {
+      output = (output + chunk.toString()).slice(-60_000);
+      bytes += chunk.length;
+      const lines = stderr && onProgress ? (stderrPartial + chunk.toString()).split("\n") : [];
+      if (stderr && onProgress) stderrPartial = (lines.pop() ?? "").slice(-8192);
+      onProgress?.(bytes, lines);
+    };
+    child.stdout.on("data", (chunk: Buffer) => collect(chunk, false));
+    child.stderr.on("data", (chunk: Buffer) => collect(chunk, true));
     const timer = setTimeout(() => {
       if (child.pid) {
         try { process.kill(-child.pid, "SIGKILL"); } catch { /* already exited */ }
