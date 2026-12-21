@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFile, readdir, realpath } from "node:fs/promises";
+import { readFile, readdir, realpath, unlink } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { git } from "./edit.js";
@@ -41,6 +41,11 @@ export async function saveWorkspace(workspace: Workspace) {
   if (!workspace.agenda?.trim()) throw new Error("A workspace agenda is required");
   await ensureDirectory(join(stateDirectory(), "workspaces"));
   await save(join(stateDirectory(), "workspaces", workspace.id + ".json"), workspace);
+}
+
+export async function removeWorkspace(id: string) {
+  if (!/^[a-f0-9]{64}$/.test(id)) throw new Error("Invalid workspace ID");
+  await unlink(join(stateDirectory(), "workspaces", id + ".json"));
 }
 
 export async function listWorkspaces(): Promise<Workspace[]> {

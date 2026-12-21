@@ -23,6 +23,9 @@
 
 .workspace-layout { display: grid; grid-template-columns: minmax(11rem, 18rem) minmax(0, 1fr); gap: 1rem; }
 .workspace-sidebar { padding: 1rem; align-self: start; }
+.shift-controls { display: grid; justify-items: center; gap: .75rem; margin-block: 1rem; }
+#stop-shift { width: 5rem; height: 5rem; border-radius: 50%; background: #b51930; color: white; font-weight: 800; cursor: pointer; }
+#stop-shift:disabled { opacity: .45; cursor: default; }
 .workspace-sidebar button, .workspace-sidebar input { max-width: 100%; }
 .workspace-sidebar button { display: block; margin-block: .4rem; }
 #directory-list { max-height: 16rem; overflow: auto; }

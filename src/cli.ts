@@ -7,7 +7,7 @@ import { parseArgs } from "node:util";
 import { spawn } from "node:child_process";
 import { ensureDirectory, log, read, save, saveText, Shift } from "./runtime.js";
 import { git } from "./edit.js";
-import { launchWorkspace } from "./launcher.js";
+import { launchWorkspace, stopWorkspaceRun } from "./launcher.js";
 import { supervise } from "./job.js";
 import { dev, research, type Config } from "./workflows.js";
 import { autonomous, type AutonomousConfig } from "./autonomous.js";
@@ -294,9 +294,7 @@ async function main() {
     }
     const dir = await findRun(runId);
     if (action === "stop") {
-      const proc = await read<{ pid: number }>(join(dir, "process.json"));
-      if (!proc) throw new Error("Run has no background process");
-      process.kill(proc.pid, "SIGTERM");
+      await stopWorkspaceRun(dir);
       console.log(json ? JSON.stringify({ dir, status: "stopped" }) : `Stopped ${dir}`); return;
     }
     if (action === "review" && json) {

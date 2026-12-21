@@ -28,6 +28,7 @@
     <aside class="workspace-sidebar">
       <details open><summary>Workspaces</summary>
         <div id="workspace-list"></div>
+        <button id="remove-workspace" type="button" hidden>Remove workspace</button>
         <label>Repository directory <input id="workspace-path" placeholder="/path/to/project"></label>
         <button id="browse-workspaces" type="button">Browse</button>
         <button id="add-workspace" type="button">Add workspace</button>
@@ -39,6 +40,13 @@
         <summary>Workspace launch settings</summary>
         <form id="workspace-form">
           <label>Agenda <input name="agenda" required></label>
+          <details>
+            <summary>Chat with the planner</summary>
+            <div id="agenda-history" aria-live="polite"></div>
+            <div id="agenda-choices"></div>
+            <label>Message <textarea id="agenda-message" rows="3"></textarea></label>
+            <button id="agenda-send" type="button">Send to planner</button>
+          </details>
           <label>Mode <select name="mode"><option>auto</option><option>dev</option><option>research</option></select></label>
           <label>Hours <input name="hours" type="number" min="0.03" max="72" step="any" required></label>
           <label>Concurrency <input name="concurrency" type="number" min="1" max="8" required></label>
@@ -90,6 +98,11 @@
         </div>
         <label class="select-wrap">RUN <select id="run-select" aria-label="Select run"></select></label>
       </section>
+      <div class="shift-controls">
+        <button id="stop-shift" type="button" disabled>STOP</button>
+        <label>Output <select id="run-output" aria-label="Run output"></select></label>
+        <a id="open-run-output" target="_blank" rel="noopener" hidden>Open output</a>
+      </div>
 
       <section class="summary">
         <div>

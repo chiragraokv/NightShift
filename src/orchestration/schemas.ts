@@ -32,3 +32,12 @@ export const reviewSchema = {
     risks: array(object({ severity: { enum: ["low", "med", "high"] }, what: string, where: string })),
     testsWeakened: boolean, notes: string })
 };
+
+export const agendaSchema = {
+  title: "Night Shift agenda conversation v1",
+  ...object({
+    message: string,
+    choices: array(string),
+    agenda: { anyOf: [string, { type: "null" }] }
+  })
+};

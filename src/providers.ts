@@ -1,5 +1,5 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { planSchema, reviewSchema } from "./orchestration/schemas.js";
+import { agendaSchema, planSchema, reviewSchema } from "./orchestration/schemas.js";
 import { join } from "node:path";
 import { runOmegaAgent } from "./omega/adapter.js";
 import { command, log, redact, type Shift } from "./runtime.js";
@@ -28,15 +28,17 @@ export async function providerTask(shift: Shift, provider: Provider, cwd: string
       return path;
     }
     await writeFile(join(path, "..", "prompt.txt"), redact(prompt), { mode: 0o600 });
-    const schema = id.startsWith("review-") ? reviewSchema : /:lead(?:-retry)?$/.test(id) ? planSchema : undefined;
+    const schema = id === "agenda" ? agendaSchema :
+      id.startsWith("review-") ? reviewSchema : /:lead(?:-retry)?$/.test(id) ? planSchema : undefined;
     const final = join(path, "..", "final.txt");
     const schemaPath = join(path, "..", "schema.json");
     if (provider === "codex") {
       if (schema) await writeFile(schemaPath, JSON.stringify(schema), { mode: 0o600 });
       await writeFile(final, "", { mode: 0o600 });
     }
-    const args = provider === "codex" ? ["codex", "exec", "--output-last-message", final, ...(route?.model ? ["--model", route.model] : []), ...(route?.effort ? ["-c", `model_reasoning_effort="${route.effort}"`] : []), ...(schema ? ["--output-schema", schemaPath] : []), ...(mode === "read-only" ? ["--sandbox", "read-only"] : ["--full-auto"]), prompt] :
-      provider === "claude" ? ["claude", "--print", "--permission-mode", mode === "read-only" ? "plan" : "acceptEdits", prompt] :
+    const codexSandbox = mode === "read-only" ? "read-only" : route?.permission === "full" ? "danger-full-access" : "workspace-write";
+    const args = provider === "codex" ? ["codex", "exec", "--output-last-message", final, ...(route?.model ? ["--model", route.model] : []), ...(route?.effort ? ["-c", `model_reasoning_effort=${JSON.stringify(route.effort)}`] : []), ...(schema ? ["--output-schema", schemaPath] : []), "--sandbox", codexSandbox, prompt] :
+      provider === "claude" ? ["claude", "--print", ...(route?.model ? ["--model", route.model] : []), "--permission-mode", mode === "read-only" ? "plan" : "acceptEdits", prompt] :
       provider === "tirion" || provider === "ollama" ? [
         "tirion", ...(route?.effort ? ["--reasoning-effort", route.effort] : []), ...(provider === "tirion" && route?.profile && route.model ? ["--build-base-model", route.model] : []), ...(provider === "ollama" ? ["--build-base-model", (route?.model ?? shift.model).replace(/^ollama:/, "")] : []),
         ...(mode === "read-only" ? ["--mode", "plan"] : ["--mode", "build"]),

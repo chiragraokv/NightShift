@@ -283,12 +283,23 @@ async function refresh() {
 
     $("run-select").innerHTML = runsCache.length
       ? runsCache
-          .map(r => `<option value="${esc(r.id)}">${esc(r.id.slice(0, 8))} · ${esc(r.mode)} · ${esc(r.phase || r.status)}</option>`)
+          .map(r => `<option value="${esc(r.id)}">${esc(r.directory?.split("/").at(-1)?.split("_")[0] || r.id.slice(0, 8))} · ${esc(r.mode)} · ${esc(r.phase || r.status)}</option>`)
           .join("")
       : "<option>No runs found</option>";
     $("run-select").value = selectedRunId || "";
 
     const activeRun = runsCache.find(r => r.id === selectedRunId) || null;
+    $("stop-shift").disabled = activeRun?.status !== "running";
+    const output = $("run-output");
+    const previousOutput = output.value;
+    const files = activeRun ? [
+      ...(activeRun.hasReport ? ["morning.md", "report.json"] : []),
+      ...(activeRun.hasIncomplete ? ["incomplete.md"] : []),
+      "events.jsonl", "shift.jsonl", "state.json", "tasks.json"
+    ] : [];
+    output.replaceChildren(...files.map(file => new Option(file, file)));
+    if (files.includes(previousOutput)) output.value = previousOutput;
+    updateRunOutput();
     renderRun(activeRun);
     await loadTirionWindow();
   } catch {
@@ -348,6 +359,8 @@ refresh();
 connectStream();
 
 let workspaceCatalog;
+const agendaChats = new Map();
+let codexModels;
 const roles = ["planner", "worker", "reviewer"];
 
 async function workspaceApi(path, payload) {
@@ -368,15 +381,34 @@ function profileFields(container, profiles, displayedRoles = roles) {
     <datalist id="models-${container.id}-${role}"></datalist>
     <label>Tirion profile <input name="profile" placeholder="chatgpt"></label>
     <label>Effort <select name="effort"><option value="">Runner default</option><option>low</option><option>medium</option><option>high</option></select></label>
+    <label>Permissions <select name="permission"><option value="">Runtime default</option><option value="restricted">Restricted/Sandboxed</option><option value="full">Full Access</option></select></label>
   </fieldset>`).join("");
   for (const group of container.querySelectorAll("fieldset")) {
     const fields = Object.fromEntries([...group.querySelectorAll("input,select")].map(field => [field.name, field]));
     const route = profiles?.[group.dataset.role];
+    if (route?.effort && ![...fields.effort.options].some(option => option.value === route.effort)) {
+      fields.effort.add(new Option(route.effort, route.effort));
+    }
     for (const [key, field] of Object.entries(fields)) field.value = route?.[key] ?? "";
     const update = async () => {
       fields.effort.closest("label").hidden = !["codex", "tirion"].includes(fields.provider.value);
+      fields.permission.closest("label").hidden = fields.provider.value !== "codex" || group.dataset.role !== "worker";
       fields.profile.closest("label").hidden = fields.provider.value !== "tirion";
       let models = workspaceCatalog.providers.find(item => item.provider === fields.provider.value)?.models ?? [];
+      if (fields.provider.value === "codex") {
+        codexModels ??= workspaceApi("/api/codex-models").catch(() => { codexModels = undefined; return []; });
+        const catalog = await codexModels;
+        if (fields.provider.value !== "codex") return;
+        models = catalog.map(item => item.model);
+        const levels = catalog.find(item => item.model === fields.model.value)?.supportedReasoningEfforts ?? [];
+        const previous = fields.effort.value;
+        fields.effort.replaceChildren(new Option("Runner default", ""), ...levels.map(item => new Option(item.reasoningEffort, item.reasoningEffort)));
+        if (levels.some(item => item.reasoningEffort === previous)) fields.effort.value = previous;
+      } else {
+        const previous = fields.effort.value;
+        fields.effort.replaceChildren(new Option("Runner default", ""));
+        if (previous) fields.effort.value = "";
+      }
       const profile = fields.profile.value.trim();
       if (fields.provider.value === "tirion" && profile) {
         const result = await workspaceApi(`/api/tirion-profile?profile=${encodeURIComponent(profile)}`).catch(() => null);
@@ -387,6 +419,7 @@ function profileFields(container, profiles, displayedRoles = roles) {
     };
     fields.provider.addEventListener("change", update);
     fields.profile.addEventListener("change", update);
+    fields.model.addEventListener("change", update);
     update();
   }
 }
@@ -415,6 +448,7 @@ function chooseWorkspace(workspace) {
     planner: { provider: "codex", effort: "high" }, worker: { provider: "tirion", profile: "chatgpt", effort: "low" }
   };
   profileFields($("workspace-profiles"), { ...defaults, ...settings.profiles, ...workspace.profiles });
+  renderAgendaChat();
   refresh();
 }
 
@@ -425,6 +459,23 @@ async function loadWorkspaceCatalog() {
     button.textContent = workspace.name;
     button.title = workspace.repo;
     button.onclick = () => chooseWorkspace(workspace);
+    button.oncontextmenu = event => {
+      event.preventDefault();
+      const menu = $("remove-workspace");
+      menu.hidden = false;
+      menu.textContent = `Remove ${workspace.name}`;
+      menu.onclick = workspaceAction(async () => {
+        await workspaceApi("/api/workspaces/remove", { id: workspace.id });
+        menu.hidden = true;
+        if (selectedWorkspace?.id === workspace.id) {
+          selectedWorkspace = null;
+          $("workspace-controls").open = false;
+        }
+        await loadWorkspaceCatalog();
+        await refresh();
+      });
+      menu.focus();
+    };
     return button;
   }));
   $("provider-diagnostics").textContent = workspaceCatalog.providers.map(item => `${item.provider}: ${item.detail}`).join(" · ");
@@ -490,6 +541,54 @@ $("global-settings").onsubmit = workspaceAction(async event => {
   if (selectedWorkspace) chooseWorkspace(selectedWorkspace);
 });
 loadWorkspaceCatalog().catch(error => { $("workspace-message").textContent = error.message; });
+
+function renderAgendaChat() {
+  const chat = agendaChats.get(selectedWorkspace?.id);
+  $("agenda-history").replaceChildren(...(chat?.messages ?? []).map(message => {
+    const line = document.createElement("p");
+    line.textContent = `${message.role === "user" ? "You" : "Planner"} — ${message.text}`;
+    return line;
+  }));
+  $("agenda-choices").replaceChildren(...(chat?.choices ?? []).map(choice => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = choice;
+    button.onclick = () => { $("agenda-message").value = choice; $("agenda-send").click(); };
+    return button;
+  }));
+}
+$("agenda-send").onclick = workspaceAction(async event => {
+  const id = selectedWorkspace?.id;
+  const text = $("agenda-message").value.trim();
+  if (!id || !text) throw new Error("Select a workspace and enter a message.");
+  const chat = agendaChats.get(id) ?? { messages: [], choices: [] };
+  const button = event.currentTarget;
+  button.disabled = true;
+  try {
+    const messages = [...chat.messages, { role: "user", text }].slice(-19);
+    const reply = await workspaceApi("/api/agenda", { id, messages, profiles: readProfiles($("workspace-profiles")) });
+    agendaChats.set(id, { messages: [...messages, { role: "assistant", text: reply.message }], choices: reply.choices });
+    if (selectedWorkspace?.id === id) {
+      $("agenda-message").value = "";
+      if (reply.agenda) $("workspace-form").elements.agenda.value = reply.agenda;
+      renderAgendaChat();
+    }
+  } finally { button.disabled = false; }
+});
+
+function updateRunOutput() {
+  const link = $("open-run-output");
+  const file = $("run-output").value;
+  link.hidden = !selectedRunId || !file;
+  if (!link.hidden) link.href = `/api/runs/${encodeURIComponent(selectedRunId)}/output/${encodeURIComponent(file)}`;
+}
+$("run-output").onchange = updateRunOutput;
+$("stop-shift").onclick = workspaceAction(async event => {
+  event.currentTarget.disabled = true;
+  await workspaceApi("/api/stop", { id: selectedRunId });
+  $("workspace-message").textContent = "Stop requested.";
+  await refresh();
+});
 
 $("agent-invocation").onchange = event => { selectedInvocation = event.target.value; loadTirionWindow(); };
 $("queued-agent-form").onsubmit = workspaceAction(async () => {

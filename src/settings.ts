@@ -5,7 +5,7 @@ import { command, ensureDirectory, read, save, registerSecret } from "./runtime.
 import { stateDirectory } from "./workspaces.js";
 
 export type Provider = "codex" | "claude" | "tirion" | "ollama";
-export type AgentProfile = { provider: Provider; model?: string; effort?: "low" | "medium" | "high"; profile?: string };
+export type AgentProfile = { provider: Provider; model?: string; effort?: string; profile?: string; permission?: "full" | "restricted" };
 export type RoleProfiles = Partial<Record<"planner" | "worker" | "reviewer", AgentProfile>>;
 export type Settings = { profiles?: RoleProfiles; provider: Provider; model?: string; hours: number; concurrency: number; zoteroLibrary?: string };
 export type Detection = { provider: Provider; available: boolean; detail: string; models?: string[] };
